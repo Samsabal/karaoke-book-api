@@ -259,6 +259,10 @@
           font-size: 16px;
       }
 
+      .correction-panel input[type="checkbox"] {
+          width: auto;
+      }
+
       .correction-actions {
           display: flex;
           gap: 12px;
@@ -343,6 +347,23 @@
         <div class="version-details" id="version-details">
           <h3>Song versions</h3>
           <p>Click a song above to inspect its VirtualDJ file versions.</p>
+      </div>
+      <div id="metadata-panel" class="correction-panel" hidden>
+          <h3>Edit metadata</h3>
+          <form id="metadata-form">
+              <label for="metadata-artist">Artist</label>
+              <input id="metadata-artist" type="text" required>
+              <label for="metadata-title">Title</label>
+              <input id="metadata-title" type="text" required>
+              <p>Select the physical versions to update.</p>
+              <ul id="metadata-versions"></ul>
+              <p id="metadata-selection" role="status"></p>
+              <div class="correction-actions">
+                  <button type="submit">Save metadata</button>
+                  <button type="button" id="metadata-cancel">Cancel</button>
+              </div>
+          </form>
+          <p id="metadata-status" role="status"></p>
       </div>
     </section>
     <section class="library validation-section">
@@ -447,6 +468,7 @@
                   <h4 id="correction-duplicates-heading">Matching unresolved files</h4>
                   <p id="correction-duplicates-status" role="status"></p>
                   <ul id="correction-duplicates"></ul>
+                  <p id="correction-selection" role="status"></p>
               </section>
 
               <div class="correction-actions">
@@ -582,7 +604,111 @@
         }, 300);
     });
 
+    let versionViewRequest = 0;
+    let metadataSaving = false;
+    const selectedMetadataVersions = new Map();
+
+
+    function updateMetadataSelection() {
+        const versions = [...selectedMetadataVersions.values()];
+        document.getElementById("metadata-selection").textContent =
+            `${versions.length} selected versions — ` +
+            `${versions.reduce((total, version) => total + version.play_count, 0).toLocaleString()} historical plays`;
+    }
+
+
+    function openMetadataEditor(song, versions) {
+        if (metadataSaving) return;
+        selectedMetadataVersions.clear();
+        document.getElementById("metadata-artist").value = song.artist;
+        document.getElementById("metadata-title").value = song.title;
+        document.getElementById("metadata-status").textContent = "";
+        const list = document.getElementById("metadata-versions");
+        list.textContent = "";
+        for (const version of versions) {
+            const item = document.createElement("li");
+            const label = document.createElement("label");
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.checked = false;
+            checkbox.addEventListener("change", () => {
+                if (metadataSaving) return;
+                if (checkbox.checked) selectedMetadataVersions.set(version.filepath, version);
+                else selectedMetadataVersions.delete(version.filepath);
+                updateMetadataSelection();
+            });
+            const text = document.createElement("span");
+            text.textContent = `${version.filename} — ${version.filepath} — ${version.play_count.toLocaleString()} plays`;
+            label.appendChild(checkbox);
+            label.appendChild(text);
+            item.appendChild(label);
+            list.appendChild(item);
+        }
+        updateMetadataSelection();
+        document.getElementById("metadata-form").hidden = false;
+        document.getElementById("metadata-panel").hidden = false;
+    }
+
+
+    document.getElementById("metadata-cancel").addEventListener("click", () => {
+        if (!metadataSaving) document.getElementById("metadata-panel").hidden = true;
+    });
+
+    document.getElementById("metadata-form").addEventListener("submit", saveMetadata);
+
+    async function saveMetadata(event) {
+        event.preventDefault();
+        if (metadataSaving) return;
+        const status = document.getElementById("metadata-status");
+        const versions = [...selectedMetadataVersions.values()];
+        const artist = document.getElementById("metadata-artist").value.trim();
+        const title = document.getElementById("metadata-title").value.trim();
+        if (!versions.length) {
+            status.textContent = "Select at least one version.";
+            return;
+        }
+        if (!artist || !title) {
+            status.textContent = "Artist and title are required.";
+            return;
+        }
+        const plays = versions.reduce((total, version) => total + version.play_count, 0);
+        if (!window.confirm(`Update ${versions.length} versions with ${plays.toLocaleString()} historical plays to ${artist} — ${title}?`)) return;
+        const form = document.getElementById("metadata-form");
+        metadataSaving = true;
+        form.querySelectorAll("input, button").forEach(control => { control.disabled = true; });
+        status.textContent = "Saving metadata...";
+        try {
+            const response = await fetch("/api/validation/edit-metadata", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ filepaths: versions.map(version => version.filepath), artist, title })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+            status.textContent = `Saved: ${artist} — ${title}. ${result.updated_files} versions updated; ${result.total_plays.toLocaleString()} historical plays preserved.`;
+            form.hidden = true;
+            selectedMetadataVersions.clear();
+            versionViewRequest++;
+            document.getElementById("version-details").textContent = "Metadata updated. Select a song to view its current versions.";
+            await Promise.all([
+                loadLibrary(document.getElementById("song-search").value),
+                loadDashboardStats(),
+                loadValidationStats()
+            ]);
+            await loadUnresolvedSongs(true);
+        } catch (error) {
+            status.textContent = `Error: ${error.message}`;
+        } finally {
+            metadataSaving = false;
+            form.querySelectorAll("input, button").forEach(control => { control.disabled = false; });
+        }
+    }
+
+
     async function loadSongVersions(song) {
+        if (metadataSaving) return;
+        const request = ++versionViewRequest;
+        document.getElementById("metadata-panel").hidden = true;
         const details = document.getElementById("version-details");
 
         details.innerHTML = `
@@ -600,6 +726,7 @@
             }
 
             const versions = await response.json();
+            if (request !== versionViewRequest) return;
 
             details.innerHTML = `
                 <h3>${escapeHtml(song.artist)} — ${escapeHtml(song.title)}</h3>
@@ -608,6 +735,14 @@
                     ${song.play_count.toLocaleString()} total plays
                 </p>
             `;
+
+            const edit = document.createElement("button");
+            edit.type = "button";
+            edit.textContent = "Edit metadata";
+            edit.addEventListener("click", () => {
+                if (request === versionViewRequest) openMetadataEditor(song, versions);
+            });
+            details.appendChild(edit);
 
             for (const version of versions) {
                 const file = document.createElement("div");
@@ -631,6 +766,7 @@
             }
 
         } catch (error) {
+            if (request !== versionViewRequest) return;
             console.error("Could not load song versions:", error);
 
             details.innerHTML = `
@@ -803,6 +939,28 @@
 
     let selectedUnresolvedSong = null;
     let duplicatePreviewRequest = 0;
+    const selectedDuplicateSongs = new Map();
+    let correctionSaving = false;
+
+
+    function correctionSelection() {
+        const songs = selectedUnresolvedSong
+            ? [selectedUnresolvedSong, ...selectedDuplicateSongs.values()]
+            : [];
+        return {
+            filepaths: songs.map(song => song.filepath),
+            plays: songs.reduce((total, song) => total + song.play_count, 0)
+        };
+    }
+
+
+    function updateCorrectionSelection() {
+        const selection = correctionSelection();
+        document.getElementById("correction-selection").textContent =
+            `${selection.filepaths.length.toLocaleString()} selected files — ` +
+            `${selection.plays.toLocaleString()} historical plays. ` +
+            "The opened song is always included.";
+    }
 
 
     async function loadCorrectionDuplicates(filepath) {
@@ -827,9 +985,29 @@
 
             for (const song of data.songs) {
                 const item = document.createElement("li");
-                item.textContent =
+                const label = document.createElement("label");
+                const checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.checked = false;
+                checkbox.disabled = correctionSaving;
+                checkbox.addEventListener("change", () => {
+                    if (correctionSaving || request !== duplicatePreviewRequest) {
+                        return;
+                    }
+                    if (checkbox.checked) {
+                        selectedDuplicateSongs.set(song.filepath, song);
+                    } else {
+                        selectedDuplicateSongs.delete(song.filepath);
+                    }
+                    updateCorrectionSelection();
+                });
+                const text = document.createElement("span");
+                text.textContent =
                     `${song.filename} — ${song.filepath} — ` +
                     `${song.play_count.toLocaleString()} plays`;
+                label.appendChild(checkbox);
+                label.appendChild(text);
+                item.appendChild(label);
                 list.appendChild(item);
             }
             status.textContent = data.songs.length
@@ -866,7 +1044,12 @@
 
 
     function openCorrectionPanel(song) {
+        if (correctionSaving) {
+            return;
+        }
         selectedUnresolvedSong = song;
+        selectedDuplicateSongs.clear();
+        updateCorrectionSelection();
 
         const panel = document.getElementById("correction-panel");
 
@@ -893,8 +1076,12 @@
 
 
     function closeCorrectionPanel() {
+        if (correctionSaving) {
+            return;
+        }
         duplicatePreviewRequest++;
         selectedUnresolvedSong = null;
+        selectedDuplicateSongs.clear();
         document.getElementById("correction-panel").hidden = true;
     }
 
@@ -902,11 +1089,10 @@
     async function saveSongCorrection(event) {
         event.preventDefault();
 
-        if (!selectedUnresolvedSong) {
+        if (!selectedUnresolvedSong || correctionSaving) {
             return;
         }
 
-        const button = document.getElementById("correction-save");
         const status = document.getElementById("correction-status");
 
         const correction = {
@@ -920,16 +1106,31 @@
             return;
         }
 
-        button.disabled = true;
+        const selection = correctionSelection();
+        const bulk = selection.filepaths.length > 1;
+        if (bulk && !window.confirm(
+            `Apply this artist/title to ${selection.filepaths.length} files ` +
+            `with ${selection.plays.toLocaleString()} historical plays?`
+        )) {
+            return;
+        }
+        const payload = bulk
+            ? { filepaths: selection.filepaths, artist: correction.artist, title: correction.title }
+            : correction;
+        correctionSaving = true;
+        document.getElementById("correction-form").querySelectorAll("input, button")
+            .forEach(control => { control.disabled = true; });
         status.textContent = "Saving correction...";
 
         try {
-            const response = await fetch("/api/validation/resolve", {
+            const response = await fetch(bulk
+                ? "/api/validation/resolve-bulk"
+                : "/api/validation/resolve", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"
                 },
-                body: JSON.stringify(correction)
+                body: JSON.stringify(payload)
             });
 
             const result = await response.json();
@@ -938,9 +1139,11 @@
                 throw new Error(result.detail || `HTTP ${response.status}`);
             }
 
-            status.textContent =
-                `Saved: ${result.artist} — ${result.title}. ` +
-                `${result.version_plays} plays recovered.`;
+            status.textContent = bulk
+                ? `Saved: ${correction.artist} — ${correction.title}. ` +
+                  `${result.resolved_files} files resolved; ${result.total_recovered_plays} plays recovered.`
+                : `Saved: ${result.artist} — ${result.title}. ` +
+                  `${result.version_plays} plays recovered.`;
 
             // Refresh all dashboard data after a successful correction.
             await Promise.all([
@@ -959,7 +1162,9 @@
             status.textContent = `Error: ${error.message}`;
 
         } finally {
-            button.disabled = false;
+            correctionSaving = false;
+            document.getElementById("correction-form").querySelectorAll("input, button")
+                .forEach(control => { control.disabled = false; });
         }
     }
     document.getElementById("correction-form").addEventListener(

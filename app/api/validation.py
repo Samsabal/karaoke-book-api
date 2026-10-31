@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.db import get_session
@@ -275,6 +276,112 @@ def resolve_songs(
             shutil.rmtree(workspace, ignore_errors=True)
 
     return {"resolved_files": len(selected), "total_recovered_plays": total_plays}
+
+
+@router.post("/edit-metadata")
+def edit_song_metadata(
+    correction: BulkSongCorrection,
+    session: Session = Depends(get_session),
+):
+    """Edit explicit existing versions with normal-failure rollback.
+
+    As with bulk resolution, process crashes and failed JSON restoration are
+    not fully covered. Existing destination Song display metadata is retained
+    so its unrelated versions are unaffected.
+    """
+    artist, title = correction.artist.strip(), correction.title.strip()
+    paths = correction.filepaths
+    if not artist or not title or any(not path.strip() or path != path.strip() for path in paths):
+        raise HTTPException(status_code=400, detail="Valid filepaths, artist and title are required")
+    if len(set(paths)) != len(paths):
+        raise HTTPException(status_code=409, detail="Duplicate filepaths")
+
+    target = correction_storage.CORRECTIONS_FILE
+    workspace = None
+    published = False
+    keep_backup = False
+    try:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        versions = session.exec(select(SongVersion).where(SongVersion.filepath.in_(paths))).all()
+        by_path = {}
+        for version in versions:
+            if version.filepath in by_path:
+                raise HTTPException(status_code=409, detail="Ambiguous existing filepath")
+            by_path[version.filepath] = version
+        if any(path not in by_path for path in paths):
+            raise HTTPException(status_code=404, detail="Existing version not found")
+        songs = session.exec(select(Song)).all()
+        by_id = {song.id: song for song in songs}
+        if any(version.song_id not in by_id for version in versions):
+            raise HTTPException(status_code=409, detail="Version has no logical Song")
+        normalize = lambda value: " ".join(value.casefold().split())
+        matches = [song for song in songs
+                   if normalize(song.artist) == normalize(artist)
+                   and normalize(song.title) == normalize(title)]
+        if len(matches) > 1:
+            raise HTTPException(status_code=409, detail="Ambiguous destination Songs")
+        load_corrections(target)  # Validate the complete backup before writes.
+
+        workspace = Path(tempfile.mkdtemp(prefix="metadata-edit-", dir=target.parent))
+        staged, backup = workspace / "staged.json", workspace / "previous.json"
+        existed = target.exists()
+        if existed:
+            shutil.copyfile(target, backup)
+            shutil.copyfile(backup, staged)
+        else:
+            staged.write_text("{}", encoding="utf-8")
+        destination = matches[0] if matches else Song(
+            artist=artist, title=title,
+            normalized_artist=normalize(artist), normalized_title=normalize(title),
+        )
+        session.add(destination)
+        session.flush()
+        affected = {version.song_id for version in versions} | {destination.id}
+        total_plays = sum(version.play_count for version in versions)
+        for version in versions:
+            version.song_id = destination.id
+            session.add(version)
+            save_correction(version.filepath, artist, title, path=staged)
+        session.flush()
+        for song_id in affected:
+            song = destination if song_id == destination.id else by_id[song_id]
+            count, plays = session.exec(select(
+                func.count(SongVersion.id), func.coalesce(func.sum(SongVersion.play_count), 0)
+            ).where(SongVersion.song_id == song_id)).one()
+            if not count and song_id != destination.id:
+                session.delete(song)
+            else:
+                song.play_count = plays
+                session.add(song)
+        session.flush()
+        destination_id = destination.id
+        os.replace(staged, target)
+        published = True
+        session.commit()
+    except Exception as error:
+        recovery_errors = []
+        try:
+            session.rollback()
+        except Exception:
+            recovery_errors.append("SQLite rollback failed")
+        if published:
+            try:
+                if existed:
+                    os.replace(backup, target)
+                else:
+                    target.unlink()
+            except OSError:
+                keep_backup = True
+                recovery_errors.append(f"JSON restoration failed; recovery files: {workspace}")
+        if recovery_errors:
+            raise HTTPException(status_code=500, detail="; ".join(recovery_errors)) from error
+        if isinstance(error, HTTPException):
+            raise
+        raise HTTPException(status_code=500, detail="Metadata edit failed; changes rolled back") from error
+    finally:
+        if workspace is not None and not keep_backup:
+            shutil.rmtree(workspace, ignore_errors=True)
+    return {"updated_files": len(versions), "total_plays": total_plays, "song_id": destination_id}
 
 
 @router.post("/resolve")
