@@ -1,3 +1,6 @@
+import os
+import shutil
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +13,7 @@ from app.models.song_version import SongVersion
 from app.services.importer import read_virtualdj_database
 from app.services.validator import validate_song_metadata
 from app.services.corrections import load_corrections, save_correction
+from app.services import corrections as correction_storage
 
 
 router = APIRouter(
@@ -21,6 +25,12 @@ DATABASE_XML = Path("database.xml")
 
 class SongCorrection(BaseModel):
     filepath: str
+    artist: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+
+
+class BulkSongCorrection(BaseModel):
+    filepaths: list[str] = Field(min_length=1)
     artist: str = Field(min_length=1)
     title: str = Field(min_length=1)
 
@@ -178,6 +188,95 @@ def get_unresolved_duplicates(
         "total_matching_plays": sum(song["play_count"] for song in matches),
     }
 
+@router.post("/resolve-bulk")
+def resolve_songs(
+    correction: BulkSongCorrection,
+    session: Session = Depends(get_session),
+):
+    """Resolve explicitly selected files, rolling back normal request failures.
+
+    SQLite and JSON cannot share a commit: process crashes and failed backup
+    restoration are not fully covered. No durable recovery journal is used.
+    """
+    artist, title = correction.artist.strip(), correction.title.strip()
+    filepaths = correction.filepaths
+    if not artist or not title or any(not path.strip() for path in filepaths):
+        raise HTTPException(status_code=400, detail="Filepaths, artist and title are required")
+    if len(set(filepaths)) != len(filepaths):
+        raise HTTPException(status_code=409, detail="Duplicate filepaths")
+    # Reject rather than silently changing an explicitly selected filepath.
+    if any(path != path.strip() for path in filepaths):
+        raise HTTPException(status_code=400, detail="Filepaths must not have surrounding whitespace")
+
+    target = correction_storage.CORRECTIONS_FILE
+    workspace = None
+    published = False
+    keep_backup = False
+    try:
+        # Serialize SQLite writers before reading validation/aggregation state.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        records = {record["filepath"]: record for record in read_virtualdj_database(str(DATABASE_XML))}
+        imported = set(session.exec(select(SongVersion.filepath)).all())
+        existing = load_corrections(target)
+        selected = []
+        for filepath in filepaths:
+            if filepath in imported or filepath in existing:
+                raise HTTPException(status_code=409, detail=f"File already resolved: {filepath}")
+            original = records.get(filepath)
+            if original is None:
+                raise HTTPException(status_code=404, detail=f"File not found: {filepath}")
+            if (original.get("play_count") or 0) <= 0:
+                raise HTTPException(status_code=400, detail=f"File has no plays: {filepath}")
+            validation = validate_song_metadata(original)
+            if validation["artist"] and validation["title"]:
+                raise HTTPException(status_code=409, detail=f"File has resolvable metadata: {filepath}")
+            selected.append(original)
+
+        # All selections are valid before staging either store.
+        workspace = Path(tempfile.mkdtemp(prefix="bulk-corrections-", dir=target.parent))
+        staged = workspace / "staged.json"
+        backup = workspace / "previous.json"
+        existed = target.exists()
+        if existed:
+            shutil.copyfile(target, backup)
+            shutil.copyfile(backup, staged)
+        else:
+            staged.write_text("{}", encoding="utf-8")
+        for original in selected:
+            _apply_song_resolution(original, artist, title, session)
+            save_correction(original["filepath"], artist, title, path=staged)
+        session.flush()
+        total_plays = sum(record.get("play_count") or 0 for record in selected)
+        os.replace(staged, target)
+        published = True
+        session.commit()
+    except Exception as error:
+        recovery_errors = []
+        try:
+            session.rollback()
+        except Exception:
+            recovery_errors.append("SQLite rollback failed")
+        if published:
+            try:
+                if existed:
+                    os.replace(backup, target)
+                else:
+                    target.unlink()
+            except OSError:
+                keep_backup = True
+                recovery_errors.append(f"JSON restoration failed; recovery files: {workspace}")
+        if recovery_errors:
+            raise HTTPException(status_code=500, detail="; ".join(recovery_errors)) from error
+        if isinstance(error, HTTPException):
+            raise
+        raise HTTPException(status_code=500, detail="Bulk correction failed; changes rolled back") from error
+    finally:
+        if workspace is not None and not keep_backup:
+            shutil.rmtree(workspace, ignore_errors=True)
+
+    return {"resolved_files": len(selected), "total_recovered_plays": total_plays}
+
+
 @router.post("/resolve")
 def resolve_song(
     correction: SongCorrection,
@@ -249,40 +348,7 @@ def resolve_song(
             detail="This file already has resolvable metadata",
         )
 
-    normalized_artist = " ".join(artist.casefold().split())
-    normalized_title = " ".join(title.casefold().split())
-
-    song = session.exec(
-        select(Song).where(
-            Song.normalized_artist == normalized_artist,
-            Song.normalized_title == normalized_title,
-        )
-    ).first()
-
-    if song is None:
-        song = Song(
-            artist=artist,
-            title=title,
-            normalized_artist=normalized_artist,
-            normalized_title=normalized_title,
-        )
-        session.add(song)
-        session.flush()
-
-    version = SongVersion(
-        song_id=song.id,
-        filepath=filepath,
-        filename=original.get("filename") or "",
-        file_type=original.get("file_type"),
-        filesize=original.get("filesize"),
-        duration_seconds=original.get("duration_seconds"),
-        play_count=play_count,
-        source="virtualdj",
-    )
-
-    song.play_count += play_count
-    session.add(song)
-    session.add(version)
+    song, version = _apply_song_resolution(original, artist, title, session)
 
     # Check whether the correction is already backed up.
     # This also validates that the JSON file is readable.
@@ -336,3 +402,45 @@ def resolve_song(
         "version_plays": version.play_count,
         "total_song_plays": song.play_count,
     }
+
+
+def _apply_song_resolution(original: dict, artist: str, title: str, session: Session):
+    """Stage one validated version using the single-file aggregation rules."""
+    filepath = original["filepath"]
+    play_count = original.get("play_count") or 0
+    normalized_artist = " ".join(artist.casefold().split())
+    normalized_title = " ".join(title.casefold().split())
+
+    song = session.exec(
+        select(Song).where(
+            Song.normalized_artist == normalized_artist,
+            Song.normalized_title == normalized_title,
+        )
+    ).first()
+
+    if song is None:
+        song = Song(
+            artist=artist,
+            title=title,
+            normalized_artist=normalized_artist,
+            normalized_title=normalized_title,
+        )
+        session.add(song)
+        session.flush()
+
+    version = SongVersion(
+        song_id=song.id,
+        filepath=filepath,
+        filename=original.get("filename") or "",
+        file_type=original.get("file_type"),
+        filesize=original.get("filesize"),
+        duration_seconds=original.get("duration_seconds"),
+        play_count=play_count,
+        source="virtualdj",
+    )
+
+    song.play_count += play_count
+    session.add(song)
+    session.add(version)
+
+    return song, version
