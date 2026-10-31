@@ -98,6 +98,7 @@ def get_unresolved_songs(
     limit: int = 100,
     offset: int = 0,
     session: Session = Depends(get_session),
+    search: str | None = None,
 ):
     """
     Return unresolved played VirtualDJ records.
@@ -109,6 +110,13 @@ def get_unresolved_songs(
     offset = max(0, offset)
 
     unresolved = _get_unresolved_songs(session)
+    query = (search or "").strip().casefold()
+    if query:
+        unresolved = [
+            song for song in unresolved
+            if any(query in (song[field] or "").casefold()
+                   for field in ("filename", "tagged_artist", "tagged_title"))
+        ]
 
     return {
         "total": len(unresolved),

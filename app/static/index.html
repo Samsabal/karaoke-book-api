@@ -420,6 +420,9 @@
     </section>
   <section class="library unresolved-section">
       <h2>Unresolved Songs</h2>
+      <label for="unresolved-search">Search unresolved songs</label>
+      <input id="unresolved-search" class="search" type="search"
+          placeholder="Search filename, artist or title..." autocomplete="off">
 
       <p>
           Played VirtualDJ files that could not be imported because
@@ -831,15 +834,20 @@
     let unresolvedOffset = 0;
     let unresolvedTotal = 0;
     let unresolvedLoading = false;
+    let unresolvedRequest = 0;
+    let unresolvedSearchTimer;
 
     const unresolvedLimit = 100;
 
 
     async function loadUnresolvedSongs(reset = false) {
-        if (unresolvedLoading) {
+        if (unresolvedLoading && !reset) {
             return;
         }
 
+        if (reset) clearTimeout(unresolvedSearchTimer);
+        const request = ++unresolvedRequest;
+        const search = document.getElementById("unresolved-search").value;
         unresolvedLoading = true;
 
         const table = document.getElementById("unresolved-table");
@@ -852,11 +860,14 @@
             unresolvedOffset = 0;
             table.innerHTML = "";
         }
+        const offset = unresolvedOffset;
+        count.textContent = "Loading unresolved songs...";
 
         try {
             const params = new URLSearchParams({
                 limit: unresolvedLimit,
-                offset: unresolvedOffset
+                offset,
+                search
             });
 
             const response = await fetch(
@@ -868,10 +879,11 @@
             }
 
             const data = await response.json();
+            if (request !== unresolvedRequest) return;
 
             unresolvedTotal = data.total;
 
-            if (unresolvedOffset === 0) {
+            if (offset === 0) {
                 table.innerHTML = "";
             }
 
@@ -906,7 +918,7 @@
                 table.appendChild(row);
             }
 
-            unresolvedOffset += data.songs.length;
+            unresolvedOffset = offset + data.songs.length;
 
             count.textContent =
                 `${unresolvedOffset.toLocaleString()} of ` +
@@ -915,7 +927,7 @@
             if (unresolvedTotal === 0) {
                 table.innerHTML = `
                     <tr>
-                        <td colspan="4">No unresolved songs.</td>
+                        <td colspan="4">No matching unresolved songs.</td>
                     </tr>
                 `;
             }
@@ -923,12 +935,14 @@
             button.disabled = unresolvedOffset >= unresolvedTotal;
 
         } catch (error) {
+            if (request !== unresolvedRequest) return;
             console.error("Could not load unresolved songs:", error);
 
             count.textContent = "Could not load unresolved songs.";
+            button.disabled = false;
 
         } finally {
-            unresolvedLoading = false;
+            if (request === unresolvedRequest) unresolvedLoading = false;
         }
     }
 
@@ -936,6 +950,19 @@
         "click",
         () => loadUnresolvedSongs()
     );
+
+    document.getElementById("unresolved-search").addEventListener("input", () => {
+        clearTimeout(unresolvedSearchTimer);
+        // Invalidate results immediately, including during the debounce delay.
+        unresolvedRequest++;
+        unresolvedOffset = 0;
+        unresolvedTotal = 0;
+        unresolvedLoading = true;
+        document.getElementById("unresolved-more").disabled = true;
+        document.getElementById("unresolved-table").textContent = "";
+        document.getElementById("unresolved-count").textContent = "Searching unresolved songs...";
+        unresolvedSearchTimer = setTimeout(() => loadUnresolvedSongs(true), 300);
+    });
 
     let selectedUnresolvedSong = null;
     let duplicatePreviewRequest = 0;
