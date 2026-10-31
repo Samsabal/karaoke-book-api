@@ -97,6 +97,17 @@ def get_unresolved_songs(
     limit = max(1, min(limit, 500))
     offset = max(0, offset)
 
+    unresolved = _get_unresolved_songs(session)
+
+    return {
+        "total": len(unresolved),
+        "limit": limit,
+        "offset": offset,
+        "songs": unresolved[offset:offset + limit],
+    }
+
+
+def _get_unresolved_songs(session: Session) -> list[dict]:
     records = read_virtualdj_database(str(DATABASE_XML))
 
     imported_filepaths = set(
@@ -133,11 +144,38 @@ def get_unresolved_songs(
         reverse=True,
     )
 
+    return unresolved
+
+
+@router.get("/unresolved/duplicates")
+def get_unresolved_duplicates(
+    filepath: str,
+    session: Session = Depends(get_session),
+):
+    """Preview other unresolved played files with the same filename."""
+    unresolved = _get_unresolved_songs(session)
+    selected = next(
+        (song for song in unresolved if song["filepath"] == filepath),
+        None,
+    )
+    if selected is None:
+        raise HTTPException(status_code=404, detail="Unresolved file not found")
+
+    filename = (selected["filename"] or "").casefold()
+    matches = [
+        {
+            "filepath": song["filepath"],
+            "filename": song["filename"],
+            "play_count": song["play_count"],
+        }
+        for song in unresolved
+        if song["filepath"] != filepath
+        and (song["filename"] or "").casefold() == filename
+    ]
+
     return {
-        "total": len(unresolved),
-        "limit": limit,
-        "offset": offset,
-        "songs": unresolved[offset:offset + limit],
+        "songs": matches,
+        "total_matching_plays": sum(song["play_count"] for song in matches),
     }
 
 @router.post("/resolve")
