@@ -443,6 +443,12 @@
                   required
               >
 
+              <section aria-labelledby="correction-duplicates-heading">
+                  <h4 id="correction-duplicates-heading">Matching unresolved files</h4>
+                  <p id="correction-duplicates-status" role="status"></p>
+                  <ul id="correction-duplicates"></ul>
+              </section>
+
               <div class="correction-actions">
                   <button type="submit" id="correction-save">
                       Save correction
@@ -796,6 +802,47 @@
     );
 
     let selectedUnresolvedSong = null;
+    let duplicatePreviewRequest = 0;
+
+
+    async function loadCorrectionDuplicates(filepath) {
+        const request = ++duplicatePreviewRequest;
+        const status = document.getElementById("correction-duplicates-status");
+        const list = document.getElementById("correction-duplicates");
+        list.textContent = "";
+        status.textContent = "Loading matching unresolved files...";
+
+        try {
+            const params = new URLSearchParams({ filepath });
+            const response = await fetch(
+                `/api/validation/unresolved/duplicates?${params.toString()}`
+            );
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const data = await response.json();
+            if (request !== duplicatePreviewRequest) {
+                return;
+            }
+
+            for (const song of data.songs) {
+                const item = document.createElement("li");
+                item.textContent =
+                    `${song.filename} — ${song.filepath} — ` +
+                    `${song.play_count.toLocaleString()} plays`;
+                list.appendChild(item);
+            }
+            status.textContent = data.songs.length
+                ? `Total matching plays: ${data.total_matching_plays.toLocaleString()}`
+                : "No matching unresolved files";
+        } catch (error) {
+            if (request !== duplicatePreviewRequest) {
+                return;
+            }
+            list.textContent = "";
+            status.textContent = `Could not load matching unresolved files: ${error.message}`;
+        }
+    }
 
 
     function suggestMetadataFromFilename(filename) {
@@ -835,6 +882,7 @@
             song.tagged_title || suggestion.title;
 
         document.getElementById("correction-status").textContent = "";
+        loadCorrectionDuplicates(song.filepath);
 
         panel.hidden = false;
         panel.scrollIntoView({
@@ -845,6 +893,7 @@
 
 
     function closeCorrectionPanel() {
+        duplicatePreviewRequest++;
         selectedUnresolvedSong = null;
         document.getElementById("correction-panel").hidden = true;
     }
