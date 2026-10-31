@@ -341,7 +341,9 @@ def edit_song_metadata(
         for version in versions:
             version.song_id = destination.id
             session.add(version)
-            save_correction(version.filepath, artist, title, path=staged)
+            # A matched Song retains its display spelling; back up those same
+            # values rather than the differently capitalized request values.
+            save_correction(version.filepath, destination.artist, destination.title, path=staged)
         session.flush()
         for song_id in affected:
             song = destination if song_id == destination.id else by_id[song_id]

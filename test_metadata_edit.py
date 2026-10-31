@@ -87,6 +87,26 @@ def test_merge_existing_destination_with_unrelated_version(edit):
     assert session.get(Song, destination_id).artist == 'LEE TOWERS'
     assert len(session.exec(select(Song)).all()) == 2
     assert sum(s.play_count for s in session.exec(select(Song)).all()) == 412
+    saved = json.loads(target.read_text())
+    for path in paths[:2]:
+        assert saved[path] == {'artist': 'LEE TOWERS', 'title': "You'll Never Walk Alone"}
+    assert saved[paths[2]]['artist'] == "You'll never walk alone"
+
+
+def test_case_only_edit_keeps_relationships_and_consistent_backup(edit):
+    session, target, paths = edit
+    before = snapshot(session)
+    session.rollback()
+    result = validation.edit_song_metadata(request(
+        paths, filepaths=paths[:1], artist="YOU'LL NEVER WALK ALONE", title='LEE TOWERS'
+    ), session)
+    assert result['updated_files'] == 1
+    assert result['total_plays'] == 232
+    assert snapshot(session) == before
+    saved = json.loads(target.read_text())
+    song = session.get(Song, result['song_id'])
+    assert saved[paths[0]] == {'artist': song.artist, 'title': song.title}
+    assert saved[paths[1]] == saved[paths[2]] == saved[paths[0]]
 
 
 def test_multiple_source_songs_and_noop(edit):
