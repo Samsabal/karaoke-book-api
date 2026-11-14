@@ -335,12 +335,13 @@
                     <th>Artist</th>
                     <th>Title</th>
                     <th class="plays">Plays</th>
+                    <th>Actions</th>
                 </tr>
             </thead>
 
             <tbody id="song-table">
               <tr>
-                <td colspan="3">Loading songs...</td>
+                <td colspan="4">Loading songs...</td>
               </tr>
             </tbody>
         </table>
@@ -355,6 +356,9 @@
               <input id="metadata-artist" type="text" required>
               <label for="metadata-title">Title</label>
               <input id="metadata-title" type="text" required>
+              <div class="correction-actions">
+                  <button type="button" id="metadata-swap">Swap artist/title</button>
+              </div>
               <p>Select the physical versions to update.</p>
               <ul id="metadata-versions"></ul>
               <p id="metadata-selection" role="status"></p>
@@ -467,6 +471,8 @@
                   required
               >
 
+              <button type="button" id="correction-swap">Swap artist/title</button>
+
               <section aria-labelledby="correction-duplicates-heading">
                   <h4 id="correction-duplicates-heading">Matching unresolved files</h4>
                   <p id="correction-duplicates-status" role="status"></p>
@@ -526,7 +532,7 @@
 
         table.innerHTML = `
             <tr>
-                <td colspan="3">Loading songs...</td>
+                <td colspan="4">Loading songs...</td>
             </tr>
         `;
 
@@ -568,6 +574,17 @@
                 row.appendChild(title);
                 row.appendChild(plays);
 
+                const actions = document.createElement("td");
+                const swap = document.createElement("button");
+                swap.type = "button";
+                swap.textContent = "Swap artist/title";
+                swap.addEventListener("click", event => {
+                    event.stopPropagation();
+                    loadSongVersions(song, true);
+                });
+                actions.appendChild(swap);
+                row.appendChild(actions);
+
                 row.addEventListener("click", () => {
                     loadSongVersions(song);
                 });
@@ -578,7 +595,7 @@
             if (songs.length === 0) {
                 table.innerHTML = `
                     <tr>
-                        <td colspan="3">No songs found.</td>
+                        <td colspan="4">No songs found.</td>
                     </tr>
                 `;
             }
@@ -588,7 +605,7 @@
 
             table.innerHTML = `
                 <tr>
-                    <td colspan="3">Could not load the karaoke library.</td>
+                    <td colspan="4">Could not load the karaoke library.</td>
                 </tr>
             `;
         }
@@ -609,6 +626,7 @@
 
     let versionViewRequest = 0;
     let metadataSaving = false;
+    let metadataEditorSongId = null;
     const selectedMetadataVersions = new Map();
 
 
@@ -622,6 +640,7 @@
 
     function openMetadataEditor(song, versions) {
         if (metadataSaving) return;
+        metadataEditorSongId = song.id;
         selectedMetadataVersions.clear();
         document.getElementById("metadata-artist").value = song.artist;
         document.getElementById("metadata-title").value = song.title;
@@ -649,12 +668,21 @@
         }
         updateMetadataSelection();
         document.getElementById("metadata-form").hidden = false;
-        document.getElementById("metadata-panel").hidden = false;
+        const panel = document.getElementById("metadata-panel");
+        panel.hidden = false;
+        panel.scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
 
     document.getElementById("metadata-cancel").addEventListener("click", () => {
         if (!metadataSaving) document.getElementById("metadata-panel").hidden = true;
+    });
+
+    document.getElementById("metadata-swap").addEventListener("click", () => {
+        if (metadataSaving) return;
+        const artist = document.getElementById("metadata-artist");
+        const title = document.getElementById("metadata-title");
+        [artist.value, title.value] = [title.value, artist.value];
     });
 
     document.getElementById("metadata-form").addEventListener("submit", saveMetadata);
@@ -708,8 +736,15 @@
     }
 
 
-    async function loadSongVersions(song) {
+    async function loadSongVersions(song, swapMetadata = false) {
         if (metadataSaving) return;
+        if (swapMetadata && metadataEditorSongId === song.id &&
+            !document.getElementById("metadata-panel").hidden &&
+            !document.getElementById("metadata-form").hidden) {
+            document.getElementById("metadata-swap").click();
+            document.getElementById("metadata-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+        }
         const request = ++versionViewRequest;
         document.getElementById("metadata-panel").hidden = true;
         const details = document.getElementById("version-details");
@@ -766,6 +801,11 @@
                 file.appendChild(path);
 
                 details.appendChild(file);
+            }
+
+            if (swapMetadata) {
+                openMetadataEditor(song, versions);
+                document.getElementById("metadata-swap").click();
             }
 
         } catch (error) {
@@ -1198,6 +1238,13 @@
         "submit",
         saveSongCorrection
     );
+
+    document.getElementById("correction-swap").addEventListener("click", () => {
+        if (correctionSaving) return;
+        const artist = document.getElementById("correction-artist");
+        const title = document.getElementById("correction-title");
+        [artist.value, title.value] = [title.value, artist.value];
+    });
 
     document.getElementById("correction-cancel").addEventListener(
         "click",
