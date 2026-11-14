@@ -461,6 +461,16 @@
               </tr>
           </tbody>
       </table>
+      <details id="duplicate-groups-view">
+          <summary>Duplicate groups</summary>
+          <p>All unresolved duplicate filenames. Matching names may represent different songs. Open a group to review files.</p>
+          <table>
+              <thead><tr><th>Filename</th><th>Versions</th><th>Combined plays</th></tr></thead>
+              <tbody id="duplicate-groups-table"></tbody>
+          </table>
+          <p id="duplicate-groups-status" role="status"></p>
+          <button id="duplicate-groups-more" type="button">Load more groups</button>
+      </details>
       <div id="correction-panel" class="correction-panel" hidden>
           <h3>Resolve song</h3>
 
@@ -948,6 +958,65 @@
     let unresolvedRequest = 0;
     let unresolvedSearchTimer;
 
+    let duplicateGroupsOffset = 0;
+    let duplicateGroupsRequest = 0;
+    let duplicateGroupsLoading = false;
+
+    async function loadDuplicateGroups(reset = false) {
+        if (duplicateGroupsLoading && !reset) return;
+        const request = ++duplicateGroupsRequest;
+        duplicateGroupsLoading = true;
+        const table = document.getElementById("duplicate-groups-table");
+        const status = document.getElementById("duplicate-groups-status");
+        const more = document.getElementById("duplicate-groups-more");
+        if (reset) {
+            duplicateGroupsOffset = 0;
+            table.textContent = "";
+        }
+        const offset = duplicateGroupsOffset;
+        more.disabled = true;
+        status.textContent = "Loading duplicate groups...";
+        try {
+            const params = new URLSearchParams({ limit: 25, offset });
+            const response = await fetch(`/api/validation/unresolved/duplicate-groups?${params}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const data = await response.json();
+            if (request !== duplicateGroupsRequest) return;
+            for (const group of data.groups) {
+                const row = document.createElement("tr");
+                const name = document.createElement("td");
+                const open = document.createElement("button");
+                open.type = "button";
+                open.textContent = group.filename;
+                open.addEventListener("click", () => openCorrectionPanel(group.song));
+                name.appendChild(open);
+                row.appendChild(name);
+                for (const value of [group.version_count, group.combined_plays]) {
+                    const cell = document.createElement("td");
+                    cell.textContent = value.toLocaleString();
+                    row.appendChild(cell);
+                }
+                table.appendChild(row);
+            }
+            duplicateGroupsOffset = offset + data.groups.length;
+            status.textContent = data.total
+                ? `${duplicateGroupsOffset} of ${data.total} duplicate groups`
+                : "No unresolved duplicate groups.";
+            more.disabled = duplicateGroupsOffset >= data.total;
+        } catch (error) {
+            if (request !== duplicateGroupsRequest) return;
+            status.textContent = `Could not load duplicate groups: ${error.message}`;
+            more.disabled = false;
+        } finally {
+            if (request === duplicateGroupsRequest) duplicateGroupsLoading = false;
+        }
+    }
+
+    document.getElementById("duplicate-groups-view").addEventListener("toggle", event => {
+        if (event.target.open) loadDuplicateGroups(true);
+    });
+    document.getElementById("duplicate-groups-more").addEventListener("click", () => loadDuplicateGroups());
+
     const unresolvedLimit = 100;
 
 
@@ -957,6 +1026,7 @@
         }
 
         if (reset) clearTimeout(unresolvedSearchTimer);
+        if (reset && document.getElementById("duplicate-groups-view").open) loadDuplicateGroups(true);
         const request = ++unresolvedRequest;
         const search = document.getElementById("unresolved-search").value;
         unresolvedLoading = true;

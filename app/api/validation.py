@@ -166,6 +166,33 @@ def _get_unresolved_songs(session: Session) -> list[dict]:
     return unresolved
 
 
+@router.get("/unresolved/duplicate-groups")
+def get_unresolved_duplicate_groups(
+    limit: int = 25,
+    offset: int = 0,
+    session: Session = Depends(get_session),
+):
+    """List duplicate filenames; matching names do not establish song identity."""
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
+    grouped = {}
+    for song in _get_unresolved_songs(session):
+        if song["filename"]:
+            grouped.setdefault(song["filename"].casefold(), []).append(song)
+    groups = [
+        {
+            "filename": songs[0]["filename"],
+            "version_count": len(songs),
+            "combined_plays": sum(song["play_count"] for song in songs),
+            "song": songs[0],  # Representative for the existing correction panel.
+        }
+        for songs in grouped.values() if len(songs) >= 2
+    ]
+    groups.sort(key=lambda group: (-group["combined_plays"], group["filename"].casefold()))
+    return {"total": len(groups), "limit": limit, "offset": offset,
+            "groups": groups[offset:offset + limit]}
+
+
 @router.get("/unresolved/duplicates")
 def get_unresolved_duplicates(
     filepath: str,
