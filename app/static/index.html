@@ -362,6 +362,16 @@
               <p>Select the physical versions to update.</p>
               <ul id="metadata-versions"></ul>
               <p id="metadata-selection" role="status"></p>
+              <table aria-label="Metadata change preview">
+                  <thead>
+                      <tr><th>Field</th><th>Original</th><th>Proposed</th><th>Change</th></tr>
+                  </thead>
+                  <tbody>
+                      <tr><th scope="row">Artist</th><td id="metadata-original-artist"></td><td id="metadata-proposed-artist"></td><td id="metadata-artist-change"></td></tr>
+                      <tr><th scope="row">Title</th><td id="metadata-original-title"></td><td id="metadata-proposed-title"></td><td id="metadata-title-change"></td></tr>
+                  </tbody>
+              </table>
+              <p id="metadata-preview-status" role="status"></p>
               <div class="correction-actions">
                   <button type="submit">Save metadata</button>
                   <button type="button" id="metadata-cancel">Cancel</button>
@@ -627,6 +637,7 @@
     let versionViewRequest = 0;
     let metadataSaving = false;
     let metadataEditorSongId = null;
+    let metadataOriginal = null;
     const selectedMetadataVersions = new Map();
 
 
@@ -638,9 +649,30 @@
     }
 
 
+    function updateMetadataPreview() {
+        if (!metadataOriginal) return;
+        let unchanged = true;
+        for (const field of ["artist", "title"]) {
+            const proposed = document.getElementById(`metadata-${field}`).value.trim();
+            const same = proposed === metadataOriginal[field];
+            unchanged = unchanged && same;
+            document.getElementById(`metadata-original-${field}`).textContent = metadataOriginal[field];
+            document.getElementById(`metadata-proposed-${field}`).textContent = proposed;
+            document.getElementById(`metadata-${field}-change`).textContent = same ? "Unchanged" : "Changed";
+        }
+        document.getElementById("metadata-preview-status").textContent = unchanged
+            ? "Artist and title are unchanged."
+            : "Review the proposed metadata before confirming.";
+    }
+
+    for (const field of ["artist", "title"]) {
+        document.getElementById(`metadata-${field}`).addEventListener("input", updateMetadataPreview);
+    }
+
     function openMetadataEditor(song, versions) {
         if (metadataSaving) return;
         metadataEditorSongId = song.id;
+        metadataOriginal = { artist: song.artist, title: song.title };
         selectedMetadataVersions.clear();
         document.getElementById("metadata-artist").value = song.artist;
         document.getElementById("metadata-title").value = song.title;
@@ -667,6 +699,7 @@
             list.appendChild(item);
         }
         updateMetadataSelection();
+        updateMetadataPreview();
         document.getElementById("metadata-form").hidden = false;
         const panel = document.getElementById("metadata-panel");
         panel.hidden = false;
@@ -683,6 +716,7 @@
         const artist = document.getElementById("metadata-artist");
         const title = document.getElementById("metadata-title");
         [artist.value, title.value] = [title.value, artist.value];
+        updateMetadataPreview();
     });
 
     document.getElementById("metadata-form").addEventListener("submit", saveMetadata);
@@ -691,6 +725,7 @@
         event.preventDefault();
         if (metadataSaving) return;
         const status = document.getElementById("metadata-status");
+        updateMetadataPreview();
         const versions = [...selectedMetadataVersions.values()];
         const artist = document.getElementById("metadata-artist").value.trim();
         const title = document.getElementById("metadata-title").value.trim();
