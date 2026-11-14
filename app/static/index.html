@@ -329,6 +329,13 @@
         .dashboard-column button { max-width: 100%; overflow-wrap: anywhere; }
         .correction-actions { flex-wrap: wrap; }
         #duplicate-groups-view, #correction-editor-section { margin-top: 18px; }
+        #folder-tree, #folder-tree ul { list-style: none; padding-left: 16px; }
+        #folder-tree { padding-left: 0; }
+        #folder-tree summary { padding: 8px 0; overflow-wrap: anywhere; }
+        #folder-tree summary::after { content: none; }
+        .folder-exclusion-choice { display: inline-block; margin-left: 12px; }
+        .folder-exclusion-state { margin-left: 8px; font-size: 12px; color: #666; }
+        .folder-inherited > summary { background: #f5f5f5; }
         @media (max-width: 1000px) {
             .dashboard-columns { grid-template-columns: minmax(0, 1fr); }
         }
@@ -484,6 +491,13 @@
             Loading validation statistics...
         </p>
     </details>
+    <details class="library dashboard-section" id="folder-exclusions-section">
+        <summary><h2>Folder Exclusions</h2></summary>
+        <p>Preview exclusions only. Selections are not saved or applied to the library.</p>
+        <p id="folder-exclusions-status" role="status"></p>
+        <button id="folder-exclusions-retry" type="button" hidden>Retry loading folders</button>
+        <ul id="folder-tree"></ul>
+    </details>
   <details class="library unresolved-section dashboard-section" id="unresolved-section" open>
       <summary><h2>Unresolved Songs</h2></summary>
       <label for="unresolved-search">Search unresolved songs</label>
@@ -579,6 +593,98 @@
     </div>
 </main>
 <script>
+    const excludedFolderPaths = new Set();
+    const folderExclusionEntries = [];
+    let foldersLoaded = false;
+    let foldersLoading = false;
+
+    function updateFolderExclusions() {
+        for (const entry of folderExclusionEntries) {
+            const explicit = excludedFolderPaths.has(entry.path);
+            const inherited = entry.ancestors.some(path => excludedFolderPaths.has(path));
+            entry.checkbox.checked = explicit || inherited;
+            entry.checkbox.disabled = inherited && !explicit;
+            entry.details.classList.toggle("folder-inherited", inherited);
+            entry.state.textContent = explicit
+                ? (inherited ? "Explicit exclusion (also inherited)" : "Explicit exclusion")
+                : (inherited ? "Inherited from parent" : "Included");
+        }
+        document.getElementById("folder-exclusions-status").textContent =
+            `${excludedFolderPaths.size} explicitly excluded folders. Preview only; nothing is saved.`;
+    }
+
+    function renderFolderExclusion(folder, ancestors = []) {
+        const item = document.createElement("li");
+        const details = document.createElement("details");
+        details.open = false;
+        const summary = document.createElement("summary");
+        const name = document.createElement("span");
+        name.textContent = `${folder.name} — ${folder.played_files.toLocaleString()} played files · ${folder.plays.toLocaleString()} plays`;
+        name.title = folder.path;
+        summary.appendChild(name);
+        const label = document.createElement("label");
+        label.className = "folder-exclusion-choice";
+        label.addEventListener("click", event => event.stopPropagation());
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = folder.path;
+        checkbox.setAttribute("aria-label", `Exclude ${folder.path}`);
+        checkbox.addEventListener("change", () => {
+            if (checkbox.checked) excludedFolderPaths.add(folder.path);
+            else excludedFolderPaths.delete(folder.path);
+            updateFolderExclusions();
+        });
+        const caption = document.createElement("span");
+        caption.textContent = " Exclude";
+        label.appendChild(checkbox);
+        label.appendChild(caption);
+        summary.appendChild(label);
+        const state = document.createElement("span");
+        state.className = "folder-exclusion-state";
+        summary.appendChild(state);
+        details.appendChild(summary);
+        folderExclusionEntries.push({ path: folder.path, ancestors, checkbox, details, state });
+        if (folder.children.length) {
+            const children = document.createElement("ul");
+            for (const child of folder.children) {
+                children.appendChild(renderFolderExclusion(child, [...ancestors, folder.path]));
+            }
+            details.appendChild(children);
+        }
+        item.appendChild(details);
+        return item;
+    }
+
+    async function loadFolderExclusions() {
+        if (foldersLoaded || foldersLoading) return;
+        foldersLoading = true;
+        const status = document.getElementById("folder-exclusions-status");
+        const retry = document.getElementById("folder-exclusions-retry");
+        status.textContent = "Loading source folders...";
+        retry.hidden = true;
+        try {
+            const response = await fetch("/api/validation/folders");
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const root = await response.json();
+            const tree = document.getElementById("folder-tree");
+            tree.textContent = "";
+            folderExclusionEntries.length = 0;
+            tree.appendChild(renderFolderExclusion(root));
+            updateFolderExclusions();
+            foldersLoaded = true;
+        } catch (error) {
+            status.textContent = `Could not load source folders: ${error.message}`;
+            retry.hidden = false;
+        } finally {
+            foldersLoading = false;
+        }
+    }
+
+    document.getElementById("folder-exclusions-section").addEventListener("toggle", event => {
+        if (event.target.open) loadFolderExclusions();
+    });
+    document.getElementById("folder-exclusions-retry").addEventListener("click", loadFolderExclusions);
+
     async function loadDashboardStats() {
         try {
             const response = await fetch("/api/dashboard/stats");

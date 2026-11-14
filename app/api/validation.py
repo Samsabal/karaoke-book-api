@@ -1,7 +1,7 @@
 import os
 import shutil
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -34,6 +34,43 @@ class BulkSongCorrection(BaseModel):
     filepaths: list[str] = Field(min_length=1)
     artist: str = Field(min_length=1)
     title: str = Field(min_length=1)
+
+@router.get("/folders")
+def get_source_folders():
+    """Inventory Y: folders with descendant-inclusive counts, without filtering.
+
+    Full Windows paths identify folders case-insensitively. The first observed
+    spelling is retained when the XML contains case variants of the same path.
+    """
+    root_path = PureWindowsPath("Y:/")
+    root = {"name": "Y:", "path": str(root_path), "played_files": 0,
+            "plays": 0, "children": []}
+    folders = {root_path: root}
+    for record in read_virtualdj_database(str(DATABASE_XML)):
+        if not record.get("filepath"):
+            continue
+        path = PureWindowsPath(record["filepath"])
+        if not path.is_absolute() or path.drive.lower() != "y:":
+            continue
+        parent = root
+        ancestors = [root]
+        for depth in range(2, len(path.parts)):
+            folder = PureWindowsPath(*path.parts[:depth])
+            if folder not in folders:
+                folders[folder] = {"name": folder.name, "path": str(folder),
+                                   "played_files": 0, "plays": 0, "children": []}
+                parent["children"].append(folders[folder])
+            parent = folders[folder]
+            ancestors.append(parent)
+        plays = record.get("play_count") or 0
+        if plays > 0:
+            for folder in ancestors:
+                folder["played_files"] += 1
+                folder["plays"] += plays
+    for folder in folders.values():
+        folder["children"].sort(key=lambda child: child["name"].casefold())
+    return root
+
 
 @router.get("/stats")
 def get_validation_stats(session: Session = Depends(get_session)):
