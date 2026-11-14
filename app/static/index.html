@@ -358,6 +358,7 @@
               <input id="metadata-title" type="text" required>
               <div class="correction-actions">
                   <button type="button" id="metadata-swap">Swap artist/title</button>
+                  <button type="button" id="metadata-reset">Reset changes</button>
               </div>
               <p>Select the physical versions to update.</p>
               <ul id="metadata-versions"></ul>
@@ -734,6 +735,13 @@
 
     document.getElementById("metadata-cancel").addEventListener("click", () => {
         if (!metadataSaving) document.getElementById("metadata-panel").hidden = true;
+    });
+
+    document.getElementById("metadata-reset").addEventListener("click", () => {
+        if (metadataSaving || !metadataOriginal) return;
+        document.getElementById("metadata-artist").value = metadataOriginal.artist;
+        document.getElementById("metadata-title").value = metadataOriginal.title;
+        updateMetadataPreview();
     });
 
     document.getElementById("metadata-swap").addEventListener("click", () => {
