@@ -35,7 +35,7 @@
         }
 
         main {
-            max-width: 1200px;
+            max-width: 1600px;
             margin: 0 auto;
             padding: 32px;
         }
@@ -156,7 +156,7 @@
             margin-bottom: 6px;
         }
         .validation-section {
-            margin-top: 32px;
+            margin-top: 0;
         }
 
         .validation-section > p {
@@ -165,7 +165,7 @@
 
         .validation-stats {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 16px;
             margin: 24px 0;
         }
@@ -182,7 +182,7 @@
 
         @media (max-width: 900px) {
             .validation-stats {
-                grid-template-columns: repeat(2, 1fr);
+                grid-template-columns: repeat(2, minmax(0, 1fr));
             }
         }
 
@@ -192,7 +192,7 @@
             }
         }
       .unresolved-section {
-          margin-top: 32px;
+          margin-top: 0;
       }
 
       .unresolved-section > p {
@@ -209,6 +209,7 @@
 
       .unresolved-footer {
           display: flex;
+          flex-wrap: wrap;
           justify-content: space-between;
           align-items: center;
           gap: 16px;
@@ -289,6 +290,48 @@
           overflow-wrap: anywhere;
           color: #666;
       }
+        .dashboard-columns {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: 24px;
+            align-items: start;
+        }
+        .dashboard-column {
+            display: grid;
+            gap: 24px;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .dashboard-column > .library { min-width: 0; width: 100%; }
+        .validation-stats > .card { min-width: 0; }
+        .dashboard-section > summary {
+            cursor: pointer;
+            padding: 4px 0;
+            margin-bottom: 16px;
+        }
+        .dashboard-section:not([open]) > summary { margin-bottom: 0; }
+        .dashboard-section > summary h2 { display: inline; font-size: 20px; }
+        details > summary { cursor: pointer; }
+        details > summary::after {
+            content: "Expand";
+            float: right;
+            font-size: 12px;
+            font-weight: normal;
+            color: #666;
+            margin-left: 12px;
+        }
+        details[open] > summary::after { content: "Collapse"; }
+        .stats { gap: 12px; margin-bottom: 20px; }
+        .stats .card { padding: 14px 20px; }
+        .stats .stat-value { font-size: 28px; }
+        .dashboard-column table { table-layout: fixed; }
+        .dashboard-column td, .dashboard-column th { overflow-wrap: anywhere; padding: 10px 6px; }
+        .dashboard-column button { max-width: 100%; overflow-wrap: anywhere; }
+        .correction-actions { flex-wrap: wrap; }
+        #duplicate-groups-view, #correction-editor-section { margin-top: 18px; }
+        @media (max-width: 1000px) {
+            .dashboard-columns { grid-template-columns: minmax(0, 1fr); }
+        }
     </style>
 <script type="text/javascript" nonce="4dc92c3fdac0462fb18bef92675" src="//local.adguard.org?ts=1792778723840&amp;type=content-script&amp;dmn=chatgpt.com&amp;url=https%3A%2F%2Fchatgpt.com%2Fbackend-api%2Festuary%2Fcontent%3Fid%3Dfile_000000004b7081f49a95fef3ae38d06f%26fn%3Dindex_with_suggestions.html%26cd%3Dattachment%26ts%3D497994%26p%3Dfs%26cid%3D1%26sig%3Df1836307ba3a39fdece2ef94d020957da41f9f20b58f135de922e8fdbcc32aa0%26v%3D0&amp;app=chrome.exe&amp;css=2&amp;js=1&amp;rel=1&amp;rji=1&amp;sbe=1"></script><script type="text/javascript" nonce="4dc92c3fdac0462fb18bef92675" src="//local.adguard.org?ts=1792778723840&amp;name=AdGuard%20Extra&amp;name=AdGuard%20Popup%20Blocker&amp;type=user-script"></script></head>
 
@@ -318,8 +361,10 @@
         </div>
     </section>
 
-    <section class="library">
-        <h2>Most played songs</h2>
+    <div class="dashboard-columns">
+    <div class="dashboard-column" aria-label="Song library and metadata">
+    <details class="library dashboard-section" id="library-section" open>
+        <summary><h2>Most played songs</h2></summary>
 
         <input
             class="search"
@@ -349,6 +394,9 @@
           <h3>Song versions</h3>
           <p>Click a song above to inspect its VirtualDJ file versions.</p>
       </div>
+    </details>
+    <details class="library dashboard-section" id="metadata-editor-section">
+      <summary><h2>Edit metadata</h2></summary>
       <div id="metadata-panel" class="correction-panel" hidden>
           <h3>Edit metadata</h3>
           <form id="metadata-form">
@@ -381,9 +429,11 @@
           </form>
           <p id="metadata-status" role="status"></p>
       </div>
-    </section>
-    <section class="library validation-section">
-        <h2>Metadata Validation</h2>
+    </details>
+    </div>
+    <div class="dashboard-column" aria-label="Validation and corrections">
+    <details class="library validation-section dashboard-section" id="validation-section">
+        <summary><h2>Metadata Validation</h2></summary>
 
         <p>
             Overview of played VirtualDJ records and their metadata quality.
@@ -433,9 +483,9 @@
         <p id="validation-status">
             Loading validation statistics...
         </p>
-    </section>
-  <section class="library unresolved-section">
-      <h2>Unresolved Songs</h2>
+    </details>
+  <details class="library unresolved-section dashboard-section" id="unresolved-section" open>
+      <summary><h2>Unresolved Songs</h2></summary>
       <label for="unresolved-search">Search unresolved songs</label>
       <input id="unresolved-search" class="search" type="search"
           placeholder="Search filename, artist or title..." autocomplete="off">
@@ -471,6 +521,8 @@
           <p id="duplicate-groups-status" role="status"></p>
           <button id="duplicate-groups-more" type="button">Load more groups</button>
       </details>
+      <details id="correction-editor-section">
+      <summary>Manual correction</summary>
       <div id="correction-panel" class="correction-panel" hidden>
           <h3>Resolve song</h3>
 
@@ -515,13 +567,16 @@
 
           <p id="correction-status" role="status"></p>
       </div>
+      </details>
       <div class="unresolved-footer">
           <span id="unresolved-count">—</span>
           <button id="unresolved-more" type="button" disabled>
               Load more
           </button>
       </div>
-  </section>
+  </details>
+    </div>
+    </div>
 </main>
 <script>
     async function loadDashboardStats() {
@@ -738,6 +793,7 @@
         updateMetadataPreview();
         document.getElementById("metadata-form").hidden = false;
         const panel = document.getElementById("metadata-panel");
+        document.getElementById("metadata-editor-section").open = true;
         panel.hidden = false;
         panel.scrollIntoView({ behavior: "smooth", block: "start" });
     }
@@ -1256,6 +1312,8 @@
             return;
         }
         selectedUnresolvedSong = song;
+        document.getElementById("unresolved-section").open = true;
+        document.getElementById("correction-editor-section").open = true;
         selectedDuplicateSongs.clear();
         updateCorrectionSelection();
 
