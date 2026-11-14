@@ -373,9 +373,10 @@
               </table>
               <p id="metadata-preview-status" role="status"></p>
               <div class="correction-actions">
-                  <button type="submit">Save metadata</button>
+                  <button type="submit" id="metadata-save" disabled aria-describedby="metadata-save-reason">Save metadata</button>
                   <button type="button" id="metadata-cancel">Cancel</button>
               </div>
+              <p id="metadata-save-reason" role="status"></p>
           </form>
           <p id="metadata-status" role="status"></p>
       </div>
@@ -646,6 +647,29 @@
         document.getElementById("metadata-selection").textContent =
             `${versions.length} selected versions — ` +
             `${versions.reduce((total, version) => total + version.play_count, 0).toLocaleString()} historical plays`;
+        updateMetadataSaveState();
+    }
+
+
+    function normalizeMetadata(value) {
+        return (value || "").trim().toLowerCase();
+    }
+
+    function updateMetadataSaveState() {
+        const versions = [...selectedMetadataVersions.values()];
+        const artist = document.getElementById("metadata-artist").value;
+        const title = document.getElementById("metadata-title").value;
+        let reason = "";
+        if (metadataSaving) reason = "Saving metadata...";
+        else if (!versions.length) reason = "Select at least one version.";
+        else if (!artist.trim() || !title.trim()) reason = "Artist and title are required.";
+        else if (versions.every(version =>
+            normalizeMetadata(artist) === normalizeMetadata(version.artist ?? metadataOriginal.artist) &&
+            normalizeMetadata(title) === normalizeMetadata(version.title ?? metadataOriginal.title)
+        )) reason = "Artist and title are unchanged for all selected versions.";
+        document.getElementById("metadata-save").disabled = Boolean(reason);
+        document.getElementById("metadata-save-reason").textContent = reason;
+        return !reason;
     }
 
 
@@ -654,7 +678,7 @@
         let unchanged = true;
         for (const field of ["artist", "title"]) {
             const proposed = document.getElementById(`metadata-${field}`).value.trim();
-            const same = proposed === metadataOriginal[field];
+            const same = normalizeMetadata(proposed) === normalizeMetadata(metadataOriginal[field]);
             unchanged = unchanged && same;
             document.getElementById(`metadata-original-${field}`).textContent = metadataOriginal[field];
             document.getElementById(`metadata-proposed-${field}`).textContent = proposed;
@@ -663,6 +687,7 @@
         document.getElementById("metadata-preview-status").textContent = unchanged
             ? "Artist and title are unchanged."
             : "Review the proposed metadata before confirming.";
+        updateMetadataSaveState();
     }
 
     for (const field of ["artist", "title"]) {
@@ -737,10 +762,12 @@
             status.textContent = "Artist and title are required.";
             return;
         }
+        if (!updateMetadataSaveState()) return;
         const plays = versions.reduce((total, version) => total + version.play_count, 0);
         if (!window.confirm(`Update ${versions.length} versions with ${plays.toLocaleString()} historical plays to ${artist} — ${title}?`)) return;
         const form = document.getElementById("metadata-form");
         metadataSaving = true;
+        updateMetadataSaveState();
         form.querySelectorAll("input, button").forEach(control => { control.disabled = true; });
         status.textContent = "Saving metadata...";
         try {
@@ -767,6 +794,7 @@
         } finally {
             metadataSaving = false;
             form.querySelectorAll("input, button").forEach(control => { control.disabled = false; });
+            updateMetadataSaveState();
         }
     }
 
