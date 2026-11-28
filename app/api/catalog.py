@@ -1,4 +1,4 @@
-"""Persist visibility preferences without applying them to the catalog."""
+"""Visibility preferences and filtered public catalog metadata."""
 import json
 import ntpath
 import os
@@ -8,12 +8,65 @@ from pathlib import Path, PureWindowsPath
 from threading import Lock
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, field_validator
+from sqlmodel import Session, select
+
+from app.db import get_session
+from app.models.song import Song
+from app.models.song_version import SongVersion
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 VISIBILITY_FILE = Path(__file__).resolve().parents[2] / "catalog_visibility.json"
 _settings_lock = Lock()
+
+
+class PublicSong(BaseModel):
+    id: int
+    artist: str
+    title: str
+    language: str | None
+
+
+class PublicSongsPage(BaseModel):
+    songs: list[PublicSong]
+    total: int
+    limit: int
+    offset: int
+
+
+@router.get("/songs", response_model=PublicSongsPage)
+def get_public_songs(
+    search: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    session: Session = Depends(get_session),
+):
+    # The evaluator reuses this module's settings validators; import at call time.
+    from app.services.catalog_visibility import CatalogVisibilityEvaluator
+
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
+    query = (search or "").strip().casefold()
+    visible = {}
+    try:
+        evaluator = CatalogVisibilityEvaluator()
+        rows = session.exec(select(Song, SongVersion.filepath).join(
+            SongVersion, SongVersion.song_id == Song.id
+        )).all()
+        for song, filepath in rows:
+            if query and query not in song.artist.casefold() and query not in song.title.casefold():
+                continue
+            if song.id not in visible and evaluator.is_version_visible(filepath):
+                visible[song.id] = song
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail="Catalog visibility could not be evaluated") from error
+    songs = sorted(visible.values(), key=lambda song: (song.artist.casefold(), song.title.casefold(), song.id))
+    return PublicSongsPage(
+        songs=[PublicSong(id=song.id, artist=song.artist, title=song.title, language=song.language)
+               for song in songs[offset:offset + limit]],
+        total=len(songs), limit=limit, offset=offset,
+    )
 
 
 def normalize_folder_path(value: str) -> str:
