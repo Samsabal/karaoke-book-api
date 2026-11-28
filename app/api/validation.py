@@ -15,6 +15,7 @@ from app.services.importer import read_virtualdj_database
 from app.services.validator import validate_song_metadata
 from app.services.corrections import load_corrections, save_correction
 from app.services import corrections as correction_storage
+from app.services.catalog_visibility import CatalogVisibilityEvaluator
 
 
 router = APIRouter(
@@ -136,6 +137,7 @@ def get_unresolved_songs(
     offset: int = 0,
     session: Session = Depends(get_session),
     search: str | None = None,
+    hide_excluded: bool = False,
 ):
     """
     Return unresolved played VirtualDJ records.
@@ -146,7 +148,7 @@ def get_unresolved_songs(
     limit = max(1, min(limit, 500))
     offset = max(0, offset)
 
-    unresolved = _get_unresolved_songs(session)
+    unresolved = _get_unresolved_songs(session, hide_excluded=hide_excluded)
     query = (search or "").strip().casefold()
     if query:
         unresolved = [
@@ -163,7 +165,7 @@ def get_unresolved_songs(
     }
 
 
-def _get_unresolved_songs(session: Session) -> list[dict]:
+def _get_unresolved_songs(session: Session, hide_excluded: bool = False) -> list[dict]:
     records = read_virtualdj_database(str(DATABASE_XML))
 
     imported_filepaths = set(
@@ -195,6 +197,13 @@ def _get_unresolved_songs(session: Session) -> list[dict]:
             "metadata_source": result["metadata_source"],
         })
 
+    if hide_excluded:
+        try:
+            evaluator = CatalogVisibilityEvaluator()
+            unresolved = [song for song in unresolved if evaluator.is_version_visible(song["filepath"])]
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=500, detail="Catalog visibility could not be evaluated") from error
+
     unresolved.sort(
         key=lambda song: song["play_count"],
         reverse=True,
@@ -208,12 +217,13 @@ def get_unresolved_duplicate_groups(
     limit: int = 25,
     offset: int = 0,
     session: Session = Depends(get_session),
+    hide_excluded: bool = False,
 ):
     """List duplicate filenames; matching names do not establish song identity."""
     limit = max(1, min(limit, 500))
     offset = max(0, offset)
     grouped = {}
-    for song in _get_unresolved_songs(session):
+    for song in _get_unresolved_songs(session, hide_excluded=hide_excluded):
         if song["filename"]:
             grouped.setdefault(song["filename"].casefold(), []).append(song)
     groups = [
@@ -234,9 +244,10 @@ def get_unresolved_duplicate_groups(
 def get_unresolved_duplicates(
     filepath: str,
     session: Session = Depends(get_session),
+    hide_excluded: bool = False,
 ):
     """Preview other unresolved played files with the same filename."""
-    unresolved = _get_unresolved_songs(session)
+    unresolved = _get_unresolved_songs(session, hide_excluded=hide_excluded)
     selected = next(
         (song for song in unresolved if song["filepath"] == filepath),
         None,

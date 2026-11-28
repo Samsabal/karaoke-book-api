@@ -368,6 +368,8 @@
         </div>
     </section>
 
+    <label><input type="checkbox" id="admin-hide-excluded"> Hide excluded songs</label>
+    <p>Visibility affects the lists below; historical plays and global statistics are unchanged.</p>
     <div class="dashboard-columns">
     <div class="dashboard-column" aria-label="Song library and metadata">
     <details class="library dashboard-section" id="library-section" open>
@@ -397,6 +399,7 @@
               </tr>
             </tbody>
         </table>
+        <p id="library-result-count" role="status"></p>
         <div class="version-details" id="version-details">
           <h3>Song versions</h3>
           <p>Click a song above to inspect its VirtualDJ file versions.</p>
@@ -510,7 +513,7 @@
     </details>
     <details class="library dashboard-section" id="folder-exclusions-section">
         <summary><h2>Folder Exclusions</h2></summary>
-        <p>Saved preferences apply to the public preview. The administrative library and importer are unchanged.</p>
+        <p>Saved preferences apply to the public preview and optional admin visibility filter. The importer is unchanged.</p>
         <p id="folder-exclusions-status" role="status"></p>
         <button id="folder-exclusions-retry" type="button" hidden>Retry loading folders</button>
         <ul id="folder-tree"></ul>
@@ -615,6 +618,23 @@
     </div>
 </main>
 <script>
+    function adminHideExcluded() {
+        return document.getElementById("admin-hide-excluded").checked;
+    }
+
+    function refreshAdminCatalog() {
+        loadLibrary(document.getElementById("song-search").value);
+        loadUnresolvedSongs(true);
+        if (!document.getElementById("duplicate-groups-view").open) {
+            duplicateGroupsRequest++;
+            duplicateGroupsLoading = false;
+            duplicateGroupsOffset = 0;
+            document.getElementById("duplicate-groups-table").textContent = "";
+        }
+    }
+
+    document.getElementById("admin-hide-excluded").addEventListener("change", refreshAdminCatalog);
+
     let publicCatalogOffset = 0;
     let publicCatalogRequest = 0;
     let publicCatalogLoading = false;
@@ -838,8 +858,9 @@
             versionVisibilityFolders = [...savedFolderPaths];
             updateVersionVisibility();
             if (revision === folderSelectionRevision) replaceFolderSelections(savedFolderPaths);
-            feedback.textContent = "Folder settings saved. Administrative library unchanged.";
+            feedback.textContent = "Folder settings saved.";
             loadPublicCatalog(true);
+            refreshAdminCatalog();
         } catch (error) {
             feedback.textContent = `Could not save folder settings: ${error.message}`;
         } finally {
@@ -887,8 +908,12 @@
     }
 
 
+    let libraryRequest = 0;
     async function loadLibrary(search = "") {
+        const request = ++libraryRequest;
         const table = document.getElementById("song-table");
+        const count = document.getElementById("library-result-count");
+        count.textContent = "Loading songs...";
 
         table.innerHTML = `
             <tr>
@@ -898,7 +923,7 @@
 
         try {
             const params = new URLSearchParams({
-                limit: "25"
+                limit: "25", include_total: "true", hide_excluded: adminHideExcluded()
             });
 
             if (search.trim()) {
@@ -913,7 +938,10 @@
                 throw new Error(`HTTP ${response.status}`);
             }
 
-            const songs = await response.json();
+            const data = await response.json();
+            if (request !== libraryRequest) return;
+            const songs = data.songs;
+            count.textContent = `Showing ${songs.length} of ${data.total.toLocaleString()} songs.`;
 
             table.innerHTML = "";
 
@@ -961,6 +989,8 @@
             }
 
         } catch (error) {
+            if (request !== libraryRequest) return;
+            count.textContent = "Could not load song count.";
             console.error("Could not load karaoke library:", error);
 
             table.innerHTML = `
@@ -1012,7 +1042,7 @@
         document.getElementById("version-visibility-save").disabled =
             !versionVisibilityReady || versionVisibilityLoading || versionVisibilitySaving || !versionVisibilityDrafts.size;
         document.getElementById("version-visibility-status").textContent = versionVisibilityFeedback +
-            ` ${versionVisibilityDrafts.size} unsaved changes. Administrative library unchanged.`;
+            ` ${versionVisibilityDrafts.size} unsaved changes. Historical plays are unchanged.`;
     }
 
     async function loadVersionVisibility() {
@@ -1073,6 +1103,7 @@
             }
             versionVisibilityFeedback = "Visibility settings saved.";
             loadPublicCatalog(true);
+            refreshAdminCatalog();
         } catch (error) {
             versionVisibilityFeedback = `Could not save visibility: ${error.message}`;
         } finally {
@@ -1444,7 +1475,7 @@
         more.disabled = true;
         status.textContent = "Loading duplicate groups...";
         try {
-            const params = new URLSearchParams({ limit: 25, offset });
+            const params = new URLSearchParams({ limit: 25, offset, hide_excluded: adminHideExcluded() });
             const response = await fetch(`/api/validation/unresolved/duplicate-groups?${params}`);
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
@@ -1515,7 +1546,8 @@
             const params = new URLSearchParams({
                 limit: unresolvedLimit,
                 offset,
-                search
+                search,
+                hide_excluded: adminHideExcluded()
             });
 
             const response = await fetch(
@@ -1646,7 +1678,7 @@
         status.textContent = "Loading matching unresolved files...";
 
         try {
-            const params = new URLSearchParams({ filepath });
+            const params = new URLSearchParams({ filepath, hide_excluded: adminHideExcluded() });
             const response = await fetch(
                 `/api/validation/unresolved/duplicates?${params.toString()}`
             );
