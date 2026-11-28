@@ -401,6 +401,11 @@
           <h3>Song versions</h3>
           <p>Click a song above to inspect its VirtualDJ file versions.</p>
       </div>
+      <div id="version-visibility-toolbar" hidden>
+          <button id="version-visibility-save" type="button" disabled>Save visibility</button>
+          <button id="version-visibility-retry" type="button" hidden>Retry visibility settings</button>
+          <p id="version-visibility-status" role="status"></p>
+      </div>
     </details>
     <details class="library dashboard-section" id="metadata-editor-section">
       <summary><h2>Edit metadata</h2></summary>
@@ -721,6 +726,8 @@
                 savedFolderPaths = [...settings.excluded_folders];
                 replaceFolderSelections(savedFolderPaths);
                 folderSettingsLoaded = true;
+                versionVisibilityFolders = [...savedFolderPaths];
+                updateVersionVisibility();
                 feedback.textContent = "Folder settings loaded.";
             } else feedback.textContent = "Local changes preserved; loaded settings were not applied.";
         } catch (error) {
@@ -749,6 +756,8 @@
             if (!response.ok) throw new Error(settings.detail || `HTTP ${response.status}`);
             if (!Array.isArray(settings.excluded_folders)) throw new Error("Invalid folder settings");
             savedFolderPaths = [...settings.excluded_folders];
+            versionVisibilityFolders = [...savedFolderPaths];
+            updateVersionVisibility();
             if (revision === folderSelectionRevision) replaceFolderSelections(savedFolderPaths);
             feedback.textContent = "Folder settings saved. Catalog filtering is not applied yet.";
         } catch (error) {
@@ -894,6 +903,105 @@
             loadLibrary(searchInput.value);
         }, 300);
     });
+
+    const versionVisibilityDrafts = new Map();
+    let savedVersionOverrides = new Map();
+    let versionVisibilityFolders = [];
+    let versionVisibilityControls = [];
+    let versionVisibilityReady = false;
+    let versionVisibilityLoading = false;
+    let versionVisibilitySaving = false;
+    let versionVisibilityRequest = 0;
+    let versionVisibilityFeedback = "";
+
+    function updateVersionVisibility() {
+        for (const { path, select, effective } of versionVisibilityControls) {
+            const key = folderPathKey(path);
+            const state = versionVisibilityDrafts.get(key)?.state || savedVersionOverrides.get(key) || "inherit";
+            select.value = state;
+            select.disabled = !versionVisibilityReady || versionVisibilityLoading || versionVisibilitySaving;
+            const folderExcluded = versionVisibilityFolders.some(folder => {
+                const parent = folderPathKey(folder);
+                return key.startsWith(parent + "\\");
+            });
+            effective.textContent = !versionVisibilityReady ? " Visibility unavailable"
+                : ` Effective: ${(state === "exclude" || (state === "inherit" && folderExcluded)) ? "Excluded" : "Included"}` +
+                  (state === "inherit" ? " (folder settings)" : " (version override)") +
+                  (versionVisibilityDrafts.has(key) ? " · Unsaved" : "");
+        }
+        document.getElementById("version-visibility-save").disabled =
+            !versionVisibilityReady || versionVisibilityLoading || versionVisibilitySaving || !versionVisibilityDrafts.size;
+        document.getElementById("version-visibility-status").textContent = versionVisibilityFeedback +
+            ` ${versionVisibilityDrafts.size} unsaved changes. Settings only; catalog filtering is not applied.`;
+    }
+
+    async function loadVersionVisibility() {
+        if (versionVisibilitySaving) return;
+        const request = ++versionVisibilityRequest;
+        versionVisibilityLoading = true;
+        versionVisibilityFeedback = "Loading visibility settings...";
+        document.getElementById("version-visibility-retry").hidden = true;
+        updateVersionVisibility();
+        try {
+            const read = async url => {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.json();
+            };
+            const [settings, folders] = await Promise.all([
+                read("/api/catalog/visibility/versions"), read("/api/catalog/visibility")
+            ]);
+            if (request !== versionVisibilityRequest) return;
+            if (!settings.version_overrides || Array.isArray(settings.version_overrides) ||
+                !Array.isArray(folders.excluded_folders)) throw new Error("Invalid visibility settings");
+            savedVersionOverrides = new Map(Object.entries(settings.version_overrides)
+                .map(([path, state]) => [folderPathKey(path), state]));
+            versionVisibilityFolders = [...folders.excluded_folders];
+            versionVisibilityReady = true;
+            versionVisibilityFeedback = "Visibility settings loaded.";
+        } catch (error) {
+            if (request !== versionVisibilityRequest) return;
+            versionVisibilityFeedback = `Could not load visibility: ${error.message}`;
+            document.getElementById("version-visibility-retry").hidden = false;
+        } finally {
+            if (request === versionVisibilityRequest) {
+                versionVisibilityLoading = false;
+                updateVersionVisibility();
+            }
+        }
+    }
+
+    async function saveVersionVisibility() {
+        if (!versionVisibilityReady || versionVisibilityLoading || versionVisibilitySaving || !versionVisibilityDrafts.size) return;
+        const submitted = new Map(versionVisibilityDrafts);
+        versionVisibilitySaving = true;
+        versionVisibilityFeedback = "Saving visibility...";
+        updateVersionVisibility();
+        try {
+            const response = await fetch("/api/catalog/visibility/versions", {
+                method: "PUT", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ version_overrides: Object.fromEntries(
+                    [...submitted.values()].map(({ path, state }) => [path, state])) })
+            });
+            const settings = await response.json();
+            if (!response.ok) throw new Error(settings.detail || `HTTP ${response.status}`);
+            if (!settings.version_overrides || Array.isArray(settings.version_overrides)) throw new Error("Invalid visibility settings");
+            savedVersionOverrides = new Map(Object.entries(settings.version_overrides)
+                .map(([path, state]) => [folderPathKey(path), state]));
+            for (const [key, value] of submitted) {
+                if (versionVisibilityDrafts.get(key) === value) versionVisibilityDrafts.delete(key);
+            }
+            versionVisibilityFeedback = "Visibility settings saved.";
+        } catch (error) {
+            versionVisibilityFeedback = `Could not save visibility: ${error.message}`;
+        } finally {
+            versionVisibilitySaving = false;
+            updateVersionVisibility();
+        }
+    }
+
+    document.getElementById("version-visibility-save").addEventListener("click", saveVersionVisibility);
+    document.getElementById("version-visibility-retry").addEventListener("click", loadVersionVisibility);
 
     let versionViewRequest = 0;
     let metadataSaving = false;
@@ -1096,6 +1204,8 @@
 
             const versions = await response.json();
             if (request !== versionViewRequest) return;
+            versionVisibilityControls = [];
+            document.getElementById("version-visibility-toolbar").hidden = false;
 
             details.innerHTML = `
                 <h3>${escapeHtml(song.artist)} — ${escapeHtml(song.title)}</h3>
@@ -1131,8 +1241,34 @@
                 file.appendChild(info);
                 file.appendChild(path);
 
+                const visibility = document.createElement("label");
+                visibility.textContent = "Visibility ";
+                const select = document.createElement("select");
+                select.setAttribute("aria-label", `Visibility for ${version.filepath}`);
+                for (const state of ["inherit", "include", "exclude"]) {
+                    const option = document.createElement("option");
+                    option.value = state;
+                    option.textContent = state[0].toUpperCase() + state.slice(1);
+                    select.appendChild(option);
+                }
+                const effective = document.createElement("span");
+                versionVisibilityControls.push({ path: version.filepath, select, effective });
+                select.addEventListener("change", () => {
+                    if (select.disabled || request !== versionViewRequest) return;
+                    const key = folderPathKey(version.filepath);
+                    if (select.value === (savedVersionOverrides.get(key) || "inherit")) versionVisibilityDrafts.delete(key);
+                    else versionVisibilityDrafts.set(key, { path: version.filepath, state: select.value });
+                    versionVisibilityFeedback = "";
+                    updateVersionVisibility();
+                });
+                visibility.appendChild(select);
+                visibility.appendChild(effective);
+                file.appendChild(visibility);
+
                 details.appendChild(file);
             }
+            updateVersionVisibility();
+            loadVersionVisibility();
 
             if (swapMetadata) {
                 openMetadataEditor(song, versions);

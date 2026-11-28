@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path, PureWindowsPath
 from threading import Lock
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -46,6 +47,26 @@ class CatalogVisibility(BaseModel):
         return paths
 
 
+class VersionOverrides(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_overrides: dict[str, Literal["include", "exclude", "inherit"]]
+
+    @field_validator("version_overrides")
+    @classmethod
+    def validate_paths(cls, values):
+        normalized = {}
+        keys = set()
+        for value, state in values.items():
+            path = normalize_folder_path(value)
+            if value.strip().endswith(("/", "\\")) or not PureWindowsPath(path).name:
+                raise ValueError("Version paths must identify a physical file")
+            if path.casefold() in keys:
+                raise ValueError("Duplicate version paths")
+            keys.add(path.casefold())
+            normalized[path] = state
+        return normalized
+
+
 def _load_settings():
     try:
         data = json.loads(VISIBILITY_FILE.read_text(encoding="utf-8"))
@@ -54,6 +75,9 @@ def _load_settings():
     if not isinstance(data, dict):
         raise ValueError("Visibility settings must be a JSON object")
     CatalogVisibility(excluded_folders=data.get("excluded_folders", []))
+    overrides = VersionOverrides(version_overrides=data.get("version_overrides", {}))
+    if "inherit" in overrides.version_overrides.values():
+        raise ValueError("Inherited versions must not have a saved override")
     return data
 
 
@@ -68,11 +92,43 @@ def get_catalog_visibility():
 
 @router.put("/visibility", response_model=CatalogVisibility)
 def put_catalog_visibility(settings: CatalogVisibility):
+    _update_settings(lambda data: data.update(excluded_folders=settings.excluded_folders))
+    return settings
+
+
+@router.get("/visibility/versions", response_model=VersionOverrides)
+def get_version_overrides():
+    try:
+        return VersionOverrides(version_overrides=_load_settings().get("version_overrides", {}))
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail="Could not read catalog visibility settings") from error
+
+
+@router.put("/visibility/versions", response_model=VersionOverrides)
+def put_version_overrides(settings: VersionOverrides):
+    """Update supplied filepaths only; inherit removes an override."""
+    def update(data):
+        overrides = VersionOverrides(version_overrides=data.get("version_overrides", {})).version_overrides
+        keys = {path.casefold(): path for path in overrides}
+        for path, state in settings.version_overrides.items():
+            key = keys.get(path.casefold(), path)
+            if state == "inherit":
+                overrides.pop(key, None)
+            else:
+                overrides[key] = state
+        data["version_overrides"] = overrides
+
+    data = _update_settings(update)
+    return VersionOverrides(version_overrides=data["version_overrides"])
+
+
+def _update_settings(update):
+    """Read, modify and atomically replace the shared settings document."""
     temporary_path = None
     with _settings_lock:
         try:
             data = _load_settings()
-            data["excluded_folders"] = settings.excluded_folders
+            update(data)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".tmp",
                                              dir=VISIBILITY_FILE.parent, delete=False) as temporary:
                 temporary_path = Path(temporary.name)
@@ -86,4 +142,4 @@ def put_catalog_visibility(settings: CatalogVisibility):
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
-    return settings
+    return data

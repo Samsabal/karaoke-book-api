@@ -15,7 +15,7 @@ def api(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(catalog.router, prefix='/api')
 
-    def request(method='GET', payload=None):
+    def request(method='GET', payload=None, path='/api/catalog/visibility'):
         async def run():
             messages = []
             async def receive():
@@ -23,7 +23,7 @@ def api(tmp_path, monkeypatch):
             async def send(message):
                 messages.append(message)
             await app({'type': 'http', 'asgi': {'version':'3.0'}, 'http_version':'1.1',
-                       'method':method, 'scheme':'http', 'path':'/api/catalog/visibility',
+                       'method':method, 'scheme':'http', 'path':path,
                        'query_string':b'', 'root_path':'', 'headers':[(b'content-type',b'application/json')],
                        'server':('test',80), 'client':('test',1)}, receive, send)
             status = next(m['status'] for m in messages if m['type']=='http.response.start')
