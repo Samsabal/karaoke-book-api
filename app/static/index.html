@@ -493,10 +493,15 @@
     </details>
     <details class="library dashboard-section" id="folder-exclusions-section">
         <summary><h2>Folder Exclusions</h2></summary>
-        <p>Preview exclusions only. Selections are not saved or applied to the library.</p>
+        <p>Save folder visibility preferences. These settings are not yet applied to songs or the importer.</p>
         <p id="folder-exclusions-status" role="status"></p>
         <button id="folder-exclusions-retry" type="button" hidden>Retry loading folders</button>
         <ul id="folder-tree"></ul>
+        <div class="correction-actions">
+            <button id="folder-exclusions-save" type="button" disabled>Save changes</button>
+            <button id="folder-exclusions-discard" type="button" disabled>Discard changes</button>
+        </div>
+        <p id="folder-exclusions-feedback" role="status"></p>
     </details>
   <details class="library unresolved-section dashboard-section" id="unresolved-section" open>
       <summary><h2>Unresolved Songs</h2></summary>
@@ -597,20 +602,44 @@
     const folderExclusionEntries = [];
     let foldersLoaded = false;
     let foldersLoading = false;
+    let foldersSaving = false;
+    let folderSettingsLoaded = false;
+    let savedFolderPaths = [];
+    let folderSelectionRevision = 0;
+
+    function folderPathKey(path) {
+        return path.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+    }
+
+    function folderSelectionsChanged() {
+        const keys = paths => JSON.stringify([...new Set([...paths].map(folderPathKey))].sort());
+        return keys(excludedFolderPaths) !== keys(savedFolderPaths);
+    }
+
+    function replaceFolderSelections(paths) {
+        excludedFolderPaths.clear();
+        for (const path of paths) excludedFolderPaths.add(path);
+    }
 
     function updateFolderExclusions() {
+        const selected = new Set([...excludedFolderPaths].map(folderPathKey));
         for (const entry of folderExclusionEntries) {
-            const explicit = excludedFolderPaths.has(entry.path);
-            const inherited = entry.ancestors.some(path => excludedFolderPaths.has(path));
+            const explicit = selected.has(folderPathKey(entry.path));
+            const inherited = entry.ancestors.some(path => selected.has(folderPathKey(path)));
             entry.checkbox.checked = explicit || inherited;
-            entry.checkbox.disabled = inherited && !explicit;
+            entry.checkbox.disabled = foldersSaving || !folderSettingsLoaded || (inherited && !explicit);
             entry.details.classList.toggle("folder-inherited", inherited);
             entry.state.textContent = explicit
                 ? (inherited ? "Explicit exclusion (also inherited)" : "Explicit exclusion")
                 : (inherited ? "Inherited from parent" : "Included");
         }
         document.getElementById("folder-exclusions-status").textContent =
-            `${excludedFolderPaths.size} explicitly excluded folders. Preview only; nothing is saved.`;
+            `${excludedFolderPaths.size} explicitly excluded folders. ` +
+            (folderSelectionsChanged() ? "Unsaved changes." : "No unsaved changes.");
+        document.getElementById("folder-exclusions-save").disabled =
+            !folderSettingsLoaded || foldersLoading || foldersSaving || !folderSelectionsChanged();
+        document.getElementById("folder-exclusions-discard").disabled =
+            !folderSettingsLoaded || foldersSaving || !folderSelectionsChanged();
     }
 
     function renderFolderExclusion(folder, ancestors = []) {
@@ -630,8 +659,13 @@
         checkbox.value = folder.path;
         checkbox.setAttribute("aria-label", `Exclude ${folder.path}`);
         checkbox.addEventListener("change", () => {
+            if (foldersSaving || !folderSettingsLoaded) return;
+            folderSelectionRevision++;
+            for (const path of excludedFolderPaths) {
+                if (folderPathKey(path) === folderPathKey(folder.path)) excludedFolderPaths.delete(path);
+            }
             if (checkbox.checked) excludedFolderPaths.add(folder.path);
-            else excludedFolderPaths.delete(folder.path);
+            document.getElementById("folder-exclusions-feedback").textContent = "";
             updateFolderExclusions();
         });
         const caption = document.createElement("span");
@@ -656,29 +690,83 @@
     }
 
     async function loadFolderExclusions() {
-        if (foldersLoaded || foldersLoading) return;
+        if (foldersLoading || foldersSaving) return;
+        const revision = folderSelectionRevision;
+        const dirty = folderSelectionsChanged();
         foldersLoading = true;
-        const status = document.getElementById("folder-exclusions-status");
         const retry = document.getElementById("folder-exclusions-retry");
-        status.textContent = "Loading source folders...";
+        const feedback = document.getElementById("folder-exclusions-feedback");
+        feedback.textContent = "Loading folder settings...";
         retry.hidden = true;
+        updateFolderExclusions();
         try {
-            const response = await fetch("/api/validation/folders");
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const root = await response.json();
-            const tree = document.getElementById("folder-tree");
-            tree.textContent = "";
-            folderExclusionEntries.length = 0;
-            tree.appendChild(renderFolderExclusion(root));
-            updateFolderExclusions();
-            foldersLoaded = true;
+            const read = async url => {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.json();
+            };
+            const [root, settings] = await Promise.all([
+                foldersLoaded ? Promise.resolve(null) : read("/api/validation/folders"),
+                read("/api/catalog/visibility")
+            ]);
+            if (!Array.isArray(settings.excluded_folders)) throw new Error("Invalid folder settings");
+            if (root) {
+                const tree = document.getElementById("folder-tree");
+                tree.textContent = "";
+                folderExclusionEntries.length = 0;
+                tree.appendChild(renderFolderExclusion(root));
+                foldersLoaded = true;
+            }
+            if (revision === folderSelectionRevision && !dirty) {
+                savedFolderPaths = [...settings.excluded_folders];
+                replaceFolderSelections(savedFolderPaths);
+                folderSettingsLoaded = true;
+                feedback.textContent = "Folder settings loaded.";
+            } else feedback.textContent = "Local changes preserved; loaded settings were not applied.";
         } catch (error) {
-            status.textContent = `Could not load source folders: ${error.message}`;
+            feedback.textContent = `Could not load folder settings: ${error.message}`;
             retry.hidden = false;
         } finally {
             foldersLoading = false;
+            updateFolderExclusions();
         }
     }
+
+    async function saveFolderExclusions() {
+        if (foldersSaving || foldersLoading || !folderSettingsLoaded || !folderSelectionsChanged()) return;
+        const revision = folderSelectionRevision;
+        const paths = [...excludedFolderPaths];
+        const feedback = document.getElementById("folder-exclusions-feedback");
+        foldersSaving = true;
+        updateFolderExclusions();
+        feedback.textContent = "Saving folder settings...";
+        try {
+            const response = await fetch("/api/catalog/visibility", {
+                method: "PUT", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ excluded_folders: paths })
+            });
+            const settings = await response.json();
+            if (!response.ok) throw new Error(settings.detail || `HTTP ${response.status}`);
+            if (!Array.isArray(settings.excluded_folders)) throw new Error("Invalid folder settings");
+            savedFolderPaths = [...settings.excluded_folders];
+            if (revision === folderSelectionRevision) replaceFolderSelections(savedFolderPaths);
+            feedback.textContent = "Folder settings saved. Catalog filtering is not applied yet.";
+        } catch (error) {
+            feedback.textContent = `Could not save folder settings: ${error.message}`;
+        } finally {
+            foldersSaving = false;
+            updateFolderExclusions();
+        }
+    }
+
+    document.getElementById("folder-exclusions-save").addEventListener("click", saveFolderExclusions);
+    document.getElementById("folder-exclusions-discard").addEventListener("click", () => {
+        if (foldersSaving || !folderSettingsLoaded) return;
+        folderSelectionRevision++;
+        replaceFolderSelections(savedFolderPaths);
+        updateFolderExclusions();
+        document.getElementById("folder-exclusions-feedback").textContent = "Changes discarded.";
+    });
 
     document.getElementById("folder-exclusions-section").addEventListener("toggle", event => {
         if (event.target.open) loadFolderExclusions();
