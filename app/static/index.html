@@ -407,6 +407,18 @@
           <p id="version-visibility-status" role="status"></p>
       </div>
     </details>
+    <details class="library dashboard-section" id="public-catalog-section">
+        <summary><h2>Public Catalog</h2></summary>
+        <label for="public-catalog-search">Search public songs</label>
+        <input id="public-catalog-search" class="search" type="search"
+            placeholder="Search artist or title..." autocomplete="off">
+        <table>
+            <thead><tr><th>Artist</th><th>Title</th></tr></thead>
+            <tbody id="public-catalog-table"></tbody>
+        </table>
+        <p id="public-catalog-status" role="status"></p>
+        <button id="public-catalog-more" type="button" disabled>Load more</button>
+    </details>
     <details class="library dashboard-section" id="metadata-editor-section">
       <summary><h2>Edit metadata</h2></summary>
       <div id="metadata-panel" class="correction-panel" hidden>
@@ -498,7 +510,7 @@
     </details>
     <details class="library dashboard-section" id="folder-exclusions-section">
         <summary><h2>Folder Exclusions</h2></summary>
-        <p>Save folder visibility preferences. These settings are not yet applied to songs or the importer.</p>
+        <p>Saved preferences apply to the public preview. The administrative library and importer are unchanged.</p>
         <p id="folder-exclusions-status" role="status"></p>
         <button id="folder-exclusions-retry" type="button" hidden>Retry loading folders</button>
         <ul id="folder-tree"></ul>
@@ -603,6 +615,73 @@
     </div>
 </main>
 <script>
+    let publicCatalogOffset = 0;
+    let publicCatalogRequest = 0;
+    let publicCatalogLoading = false;
+    let publicCatalogSearchTimer;
+
+    async function loadPublicCatalog(reset = false) {
+        if (publicCatalogLoading && !reset) return;
+        if (reset) clearTimeout(publicCatalogSearchTimer);
+        const request = ++publicCatalogRequest;
+        publicCatalogLoading = true;
+        const table = document.getElementById("public-catalog-table");
+        const status = document.getElementById("public-catalog-status");
+        const more = document.getElementById("public-catalog-more");
+        if (reset) {
+            publicCatalogOffset = 0;
+            table.textContent = "";
+        }
+        const offset = publicCatalogOffset;
+        more.disabled = true;
+        more.textContent = "Load more";
+        status.textContent = "Loading public songs...";
+        try {
+            const params = new URLSearchParams({ limit: 25, offset,
+                search: document.getElementById("public-catalog-search").value });
+            const response = await fetch(`/api/catalog/songs?${params}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const data = await response.json();
+            if (request !== publicCatalogRequest) return;
+            for (const song of data.songs) {
+                const row = document.createElement("tr");
+                for (const value of [song.artist, song.title]) {
+                    const cell = document.createElement("td");
+                    cell.textContent = value;
+                    row.appendChild(cell);
+                }
+                table.appendChild(row);
+            }
+            publicCatalogOffset = offset + data.songs.length;
+            status.textContent = data.total
+                ? `Showing ${publicCatalogOffset.toLocaleString()} of ${data.total.toLocaleString()} visible songs.`
+                : "No visible songs match this search (0 total).";
+            more.disabled = publicCatalogOffset >= data.total;
+        } catch (error) {
+            if (request !== publicCatalogRequest) return;
+            status.textContent = `Could not load public catalog: ${error.message}`;
+            more.textContent = "Retry";
+            more.disabled = false;
+        } finally {
+            if (request === publicCatalogRequest) publicCatalogLoading = false;
+        }
+    }
+
+    document.getElementById("public-catalog-section").addEventListener("toggle", event => {
+        if (event.target.open) loadPublicCatalog(true);
+    });
+    document.getElementById("public-catalog-more").addEventListener("click", () => loadPublicCatalog());
+    document.getElementById("public-catalog-search").addEventListener("input", () => {
+        clearTimeout(publicCatalogSearchTimer);
+        publicCatalogRequest++;
+        publicCatalogOffset = 0;
+        publicCatalogLoading = true;
+        document.getElementById("public-catalog-table").textContent = "";
+        document.getElementById("public-catalog-more").disabled = true;
+        document.getElementById("public-catalog-status").textContent = "Searching public songs...";
+        publicCatalogSearchTimer = setTimeout(() => loadPublicCatalog(true), 300);
+    });
+
     const excludedFolderPaths = new Set();
     const folderExclusionEntries = [];
     let foldersLoaded = false;
@@ -759,7 +838,8 @@
             versionVisibilityFolders = [...savedFolderPaths];
             updateVersionVisibility();
             if (revision === folderSelectionRevision) replaceFolderSelections(savedFolderPaths);
-            feedback.textContent = "Folder settings saved. Catalog filtering is not applied yet.";
+            feedback.textContent = "Folder settings saved. Administrative library unchanged.";
+            loadPublicCatalog(true);
         } catch (error) {
             feedback.textContent = `Could not save folder settings: ${error.message}`;
         } finally {
@@ -932,7 +1012,7 @@
         document.getElementById("version-visibility-save").disabled =
             !versionVisibilityReady || versionVisibilityLoading || versionVisibilitySaving || !versionVisibilityDrafts.size;
         document.getElementById("version-visibility-status").textContent = versionVisibilityFeedback +
-            ` ${versionVisibilityDrafts.size} unsaved changes. Settings only; catalog filtering is not applied.`;
+            ` ${versionVisibilityDrafts.size} unsaved changes. Administrative library unchanged.`;
     }
 
     async function loadVersionVisibility() {
@@ -992,6 +1072,7 @@
                 if (versionVisibilityDrafts.get(key) === value) versionVisibilityDrafts.delete(key);
             }
             versionVisibilityFeedback = "Visibility settings saved.";
+            loadPublicCatalog(true);
         } catch (error) {
             versionVisibilityFeedback = `Could not save visibility: ${error.message}`;
         } finally {
