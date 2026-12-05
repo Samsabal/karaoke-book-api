@@ -279,3 +279,56 @@ def test_ambiguous_logical_song_match_is_rejected(sync):
     with pytest.raises(executor.StaleSyncPlanError,match='multiple existing logical Songs'):
         executor.execute_virtualdj_sync(session)
     assert snapshot(session) == before
+
+
+@pytest.mark.parametrize('ambiguous',[False,True])
+def test_move_candidates_are_never_imported_or_relinked(sync,ambiguous):
+    session,xml,write,visibility=sync
+    old=session.get(SongVersion,5)
+    old.filename='Artist - Track.mp3'
+    session.commit()
+    rows=[(r'Y:\up1.mp3',15),(r'Y:\New\Artist - Track.mp3',30)]
+    if ambiguous:
+        rows.append((r'Y:\Other\Artist - Track.mp3',40))
+    write(rows)
+    corrections.save_correction(r'Y:\New\Artist - Track.mp3','Manual Artist','Manual Title')
+    before_json,before_visibility=corrections.CORRECTIONS_FILE.read_bytes(),visibility.read_bytes()
+    before_versions,_=snapshot(session)
+    plan=plan_virtualdj_sync(session)
+    assert len(plan['ambiguous_moves'] if ambiguous else plan['potential_moves'])==(2 if ambiguous else 1)
+    result=executor.execute_virtualdj_sync(session,plan)
+    assert result['updated_versions']==1 and result['total_play_increase']==5
+    assert result['imported_versions']==result['created_songs']==result['added_plays']==0
+    versions,_=snapshot(session)
+    assert len(versions)==len(before_versions)
+    assert versions[4]==before_versions[4]
+    assert corrections.CORRECTIONS_FILE.read_bytes()==before_json
+    assert visibility.read_bytes()==before_visibility
+    assert executor.execute_virtualdj_sync(session)['imported_versions']==0
+
+
+def test_renamed_candidate_blocks_import_using_size_and_duration(sync):
+    session,xml,write,_=sync
+    write([(r'Y:\New\Artist - Renamed.mp3',20)])
+    tree=ET.parse(xml)
+    song=tree.getroot().find('Song')
+    song.set('FileSize','123')
+    song.find('Infos').set('SongLength','45')
+    tree.write(xml,encoding='utf-8')
+    before=snapshot(session)
+    plan=plan_virtualdj_sync(session)
+    assert plan['ambiguous_moves']  # All equally sized/duration missing fixture versions.
+    assert executor.execute_virtualdj_sync(session,plan)['imported_versions']==0
+    assert snapshot(session)==before
+
+
+def test_fresh_move_detection_blocks_precomputed_import(sync):
+    session,_,write,_=sync
+    write([(r'Y:\New\Artist - Track.mp3',20)])
+    plan=plan_virtualdj_sync(session)
+    assert plan['potential_moves']==plan['ambiguous_moves']==[]
+    session.get(SongVersion,5).filename='Artist - Track.mp3'
+    session.commit()
+    before=snapshot(session)
+    assert executor.execute_virtualdj_sync(session,plan)['imported_versions']==0
+    assert snapshot(session)==before

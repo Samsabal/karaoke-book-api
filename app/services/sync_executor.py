@@ -59,7 +59,14 @@ def execute_virtualdj_sync(session: Session, plan: dict | None = None) -> dict:
         fresh_imports = {row["normalized_filepath"]: row for row in current["newly_played"]}
         existing_paths = {_path_key(path) for path in session.exec(select(SongVersion.filepath)).all()}
         imports, import_keys = [], set()
-        proposed_imports = [row for row in planned["newly_played"] if row["resolvable"]]
+        # Candidate identities must be reviewed; never duplicate them by import.
+        blocked_paths = {
+            row["normalized_filepath"] for report in (planned, current)
+            for category in ("potential_moves", "ambiguous_moves")
+            for row in report.get(category, [])
+        }
+        proposed_imports = [row for row in planned["newly_played"]
+                            if row["resolvable"] and row["normalized_filepath"] not in blocked_paths]
         corrections = load_corrections() if proposed_imports else {}
         records = {_path_key(record["filepath"]): record
                    for record in read_virtualdj_database(source_path)} if proposed_imports else {}

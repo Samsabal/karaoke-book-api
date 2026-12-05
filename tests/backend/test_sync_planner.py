@@ -22,8 +22,12 @@ def source(tmp_path, monkeypatch):
             song = ET.SubElement(root, 'Song')
             if record.get('filepath') is not None:
                 song.set('FilePath', record['filepath'])
+            if 'filesize' in record:
+                song.set('FileSize', str(record['filesize']))
             if 'plays' in record:
-                ET.SubElement(song, 'Infos', PlayCount=str(record['plays']))
+                infos = ET.SubElement(song, 'Infos', PlayCount=str(record['plays']))
+                if 'duration' in record:
+                    infos.set('SongLength', str(record['duration']))
             if 'artist' in record or 'title' in record:
                 ET.SubElement(song, 'Tags', Author=record.get('artist',''), Title=record.get('title',''))
         ET.ElementTree(root).write(path, encoding='utf-8')
@@ -178,3 +182,55 @@ def test_no_autoflush_or_database_writes(source,database):
         assert len(database.new)==1
     finally:
         event.remove(database.bind,'before_cursor_execute',readonly)
+
+
+@pytest.mark.parametrize('new_name,new_size,new_duration,evidence', [
+    ('TRACK.MP3',1000,120.5,['filename','filesize','duration']),
+    ('renamed.mp3',1000,120.5,['filesize','duration']),
+    ('track.mp3',None,None,['filename']),
+    ('track.mp3',2000,120,[]), ('track.mp3',1000,125,[]),
+    ('renamed.mp3',1000,None,[]), ('renamed.mp3',None,120,[]),
+])
+def test_potential_move_evidence_is_conservative(source,database,new_name,new_size,new_duration,evidence):
+    _,write = source
+    database.add(SongVersion(song_id=1,filepath=r'Y:\Old\track.mp3',filename='track.mp3',
+                            filesize=1000,duration_seconds=120,play_count=10,source='virtualdj'))
+    database.commit()
+    record = {'filepath':'Y:/New/'+new_name,'plays':12}
+    if new_size is not None: record['filesize']=new_size
+    if new_duration is not None: record['duration']=new_duration
+    write([record])
+    before=[v.model_dump() for v in database.exec(select(SongVersion)).all()]
+    plan=planner.plan_virtualdj_sync(database)
+    assert len(plan['potential_moves'])==bool(evidence)
+    assert plan['ambiguous_moves']==[]
+    assert len(plan['missing'])==len(plan['newly_played'])==1
+    if evidence:
+        candidate=plan['potential_moves'][0]
+        assert candidate['evidence']==evidence and candidate['status']=='candidate'
+        assert candidate['old_play_count']==10 and candidate['new_play_count']==12
+    assert [v.model_dump() for v in database.exec(select(SongVersion)).all()]==before
+
+
+@pytest.mark.parametrize('missing_count,new_count',[(1,2),(2,1)])
+def test_many_to_one_and_one_to_many_move_candidates_are_ambiguous(source,database,missing_count,new_count):
+    _,write=source
+    for i in range(missing_count):
+        database.add(SongVersion(song_id=1,filepath=fr'Y:\Old{i}\track.mp3',filename='track.mp3',
+                                filesize=1000,duration_seconds=120,play_count=10,source='virtualdj'))
+    database.commit()
+    write([{'filepath':fr'Y:\New{i}\track.mp3','plays':12,'filesize':1000,'duration':120}
+           for i in range(new_count)])
+    plan=planner.plan_virtualdj_sync(database)
+    assert plan['potential_moves']==[]
+    assert len(plan['ambiguous_moves'])==2
+    assert len(plan['missing'])==missing_count and len(plan['newly_played'])==new_count
+
+
+def test_zero_play_new_path_can_be_a_move_candidate(source,database):
+    _,write=source
+    seed(database,r'Y:\Old\track.mp3',10)
+    write([{'filepath':r'Y:\New\track.mp3','plays':0}])
+    plan=planner.plan_virtualdj_sync(database)
+    assert len(plan['potential_moves'])==1
+    assert plan['newly_played']==[]

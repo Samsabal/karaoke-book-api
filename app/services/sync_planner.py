@@ -1,6 +1,7 @@
 """Read-only VirtualDJ comparison; missing paths imply no deletion or move."""
 from collections import defaultdict
 from pathlib import PureWindowsPath
+from math import isfinite
 import xml.etree.ElementTree as ET
 
 from sqlmodel import Session, select
@@ -17,6 +18,58 @@ def _path_key(filepath: str) -> str:
     if not PureWindowsPath(normalized).name or filepath.strip().endswith(("\\", "/")):
         raise ValueError("A physical filepath is required")
     return normalized.casefold()
+
+
+def _move_evidence(version, record):
+    """Filename matches need no conflicting known size/duration.
+
+    Renames require both equal positive filesize and duration within one second.
+    These are review hints, never identity proofs; absent/zero values add no evidence.
+    """
+    evidence = []
+    if (version.filename or PureWindowsPath(version.filepath).name).casefold() == record["filename"].casefold():
+        evidence.append("filename")
+    old_size, new_size = version.filesize, record.get("filesize")
+    if old_size and new_size and old_size > 0 and new_size > 0:
+        if old_size != new_size:
+            return []
+        evidence.append("filesize")
+    old_duration, new_duration = version.duration_seconds, record.get("duration_seconds")
+    if (old_duration and new_duration and old_duration > 0 and new_duration > 0
+            and isfinite(old_duration) and isfinite(new_duration)):
+        if abs(old_duration - new_duration) > 1:
+            return []
+        evidence.append("duration")
+    return evidence if "filename" in evidence or {"filesize", "duration"}.issubset(evidence) else []
+
+
+def _add_move_candidates(plan, source, stored):
+    new = {key: records[0] for key, records in source.items() if not stored.get(key) and len(records) == 1}
+    by_name, by_size = defaultdict(set), defaultdict(set)
+    for key, record in new.items():
+        by_name[record["filename"].casefold()].add(key)
+        if record.get("filesize"):
+            by_size[record["filesize"]].add(key)
+    links, old_counts, new_counts = [], defaultdict(int), defaultdict(int)
+    for missing in plan["missing"]:
+        version = stored[missing["normalized_filepath"]][0]
+        name = (version.filename or PureWindowsPath(version.filepath).name).casefold()
+        keys = by_name[name] | by_size[version.filesize]
+        for key in sorted(keys):
+            evidence = _move_evidence(version, new[key])
+            if not evidence:
+                continue
+            links.append({"version_id": version.id, "old_filepath": version.filepath,
+                          "new_filepath": new[key]["filepath"], "normalized_filepath": key,
+                          "old_play_count": version.play_count, "new_play_count": new[key]["play_count"],
+                          "evidence": evidence, "status": "candidate"})
+            old_counts[version.id] += 1
+            new_counts[key] += 1
+    plan["potential_moves"] = []
+    plan["ambiguous_moves"] = []
+    for link in links:
+        category = "ambiguous_moves" if old_counts[link["version_id"]] > 1 or new_counts[link["normalized_filepath"]] > 1 else "potential_moves"
+        plan[category].append(link)
 
 
 def _read_source():
@@ -64,7 +117,8 @@ def plan_virtualdj_sync(session: Session) -> dict:
 
     Ambiguous paths are reported separately and excluded from all actionable
     categories. Missing paths have no new count/delta: absence is not zero plays.
-    No identity inference, metadata update, deletion, or visibility filtering.
+    Move hints are separate from base categories, so reconciliation is unchanged.
+    No confirmed identity inference, metadata update, deletion, or visibility filtering.
     """
     path, records, explicit_counts = _read_source()
     corrections = load_corrections()
@@ -110,4 +164,5 @@ def plan_virtualdj_sync(session: Session) -> dict:
                 raise VirtualDJSourceError(f"Source lacks PlayCount for existing version: {old.filepath}")
             category = "increased" if item["difference"] > 0 else "decreased" if item["difference"] < 0 else "unchanged"
             plan[category].append(item)
+    _add_move_candidates(plan, source, stored)
     return plan
