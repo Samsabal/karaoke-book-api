@@ -13,11 +13,39 @@ Minimal FastAPI service to import a VirtualDJ catalog, normalize metadata for a 
     .venv\Scripts\Activate.ps1
 2. Install dependencies:
     pip install -r .\requirements.txt
-3. Run dev server:
+3. Configure `ADMIN_USERNAME` and `ADMIN_PASSWORD` as described below, then run:
     uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 4. Open:
     - API root: http://127.0.0.1:8000/
     - Interactive docs: http://127.0.0.1:8000/docs
+
+## Administrative access
+
+Set both environment variables before starting the server. There are no default
+credentials. In PowerShell, prompt without putting a password in command history:
+
+```powershell
+$adminCredential = Get-Credential -Message 'Choose the Salon Tropica admin credentials'
+$env:ADMIN_USERNAME = $adminCredential.UserName
+$env:ADMIN_PASSWORD = $adminCredential.GetNetworkCredential().Password
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Use a nonempty username without a colon and a strong, nonempty password. Browsers
+prompt for HTTP Basic credentials on the dashboard and API documentation. API
+clients must send an HTTP Basic Authorization header for administrative requests.
+Do not commit credentials or place them in URLs.
+
+Only `GET /api/catalog/songs` and `GET /health` are public. Every other route,
+including documentation and future routes, requires authentication. Missing or
+empty credential configuration disables administrative access with HTTP 503;
+missing/invalid request credentials receive HTTP 401 with a Basic challenge.
+
+HTTP Basic encodes credentials; it does not encrypt them. **Production access
+must use HTTPS**, with TLS terminated by a trusted reverse proxy or the server.
+Keep Uvicorn bound to loopback/private access behind that proxy, restrict direct
+network access, forward the Authorization header, and do not use `--reload` in
+production. Plain HTTP is for local loopback development only.
 
 ## Minimal requirements
 - Python 3.11+

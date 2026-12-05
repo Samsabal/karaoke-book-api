@@ -9,8 +9,10 @@ from app.api.dashboard import router as dashboard_router
 from app.api.validation import router as validation_router
 from app.api.catalog import router as catalog_router
 from app.api.sync import router as sync_router
+from app.security import AdminAuthenticationMiddleware
 
 app = FastAPI(title="Karaoke Book API")
+app.add_middleware(AdminAuthenticationMiddleware)
 
 init_db()
 
