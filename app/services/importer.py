@@ -7,8 +7,9 @@ from app.models.song import Song
 from app.models.song_version import SongVersion
 from app.services.validator import validate_song_metadata
 from app.services.corrections import load_corrections
+from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
 
-def read_virtualdj_database(database_path: str) -> list[dict]:
+def read_virtualdj_database(database_path: str | Path | None = None) -> list[dict]:
     """
     Read songs from a VirtualDJ database.xml file.
 
@@ -16,14 +17,15 @@ def read_virtualdj_database(database_path: str) -> list[dict]:
     need to exist on this computer.
     """
 
-    path = Path(database_path)
-
-    if not path.exists():
-        raise FileNotFoundError(
-            f"VirtualDJ database not found: {database_path}"
-        )
-
-    tree = ET.parse(path)
+    path = get_virtualdj_xml_path(database_path)
+    try:
+        tree = ET.parse(path)
+    except FileNotFoundError as error:
+        raise VirtualDJSourceError(f"VirtualDJ XML source not found: {path}") from error
+    except OSError as error:
+        raise VirtualDJSourceError(f"Could not read VirtualDJ XML source {path}: {error}") from error
+    except ET.ParseError as error:
+        raise VirtualDJSourceError(f"Invalid VirtualDJ XML source {path}: {error}") from error
     root = tree.getroot()
 
     songs = []

@@ -16,6 +16,7 @@ from app.services.validator import validate_song_metadata
 from app.services.corrections import load_corrections, save_correction
 from app.services import corrections as correction_storage
 from app.services.catalog_visibility import CatalogVisibilityEvaluator
+from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
 
 
 router = APIRouter(
@@ -23,7 +24,11 @@ router = APIRouter(
     tags=["validation"],
 )
 
-DATABASE_XML = Path("database.xml")
+def _read_virtualdj_source():
+    try:
+        return read_virtualdj_database(get_virtualdj_xml_path())
+    except VirtualDJSourceError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 class SongCorrection(BaseModel):
     filepath: str
@@ -47,7 +52,7 @@ def get_source_folders():
     root = {"name": "Y:", "path": str(root_path), "played_files": 0,
             "plays": 0, "children": []}
     folders = {root_path: root}
-    for record in read_virtualdj_database(str(DATABASE_XML)):
+    for record in _read_virtualdj_source():
         if not record.get("filepath"):
             continue
         path = PureWindowsPath(record["filepath"])
@@ -80,12 +85,7 @@ def get_validation_stats(session: Session = Depends(get_session)):
     metadata validation statistics.
     """
 
-    if not DATABASE_XML.exists():
-        return {
-            "error": "database.xml not found",
-        }
-
-    records = read_virtualdj_database(str(DATABASE_XML))
+    records = _read_virtualdj_source()
 
     imported_filepaths = set(
     session.exec(select(SongVersion.filepath)).all()
@@ -166,7 +166,7 @@ def get_unresolved_songs(
 
 
 def _get_unresolved_songs(session: Session, hide_excluded: bool = False) -> list[dict]:
-    records = read_virtualdj_database(str(DATABASE_XML))
+    records = _read_virtualdj_source()
 
     imported_filepaths = set(
         session.exec(select(SongVersion.filepath)).all()
@@ -299,7 +299,7 @@ def resolve_songs(
     try:
         # Serialize SQLite writers before reading validation/aggregation state.
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        records = {record["filepath"]: record for record in read_virtualdj_database(str(DATABASE_XML))}
+        records = {record["filepath"]: record for record in _read_virtualdj_source()}
         imported = set(session.exec(select(SongVersion.filepath)).all())
         existing = load_corrections(target)
         selected = []
@@ -505,7 +505,7 @@ def resolve_song(
         )
 
     # Locate the original VirtualDJ record.
-    records = read_virtualdj_database(str(DATABASE_XML))
+    records = _read_virtualdj_source()
 
     original = next(
         (

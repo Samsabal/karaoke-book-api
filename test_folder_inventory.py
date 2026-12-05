@@ -10,7 +10,7 @@ from app.api import validation
 @pytest.fixture
 def source(tmp_path, monkeypatch):
     path = tmp_path / 'database.xml'
-    monkeypatch.setattr(validation, 'DATABASE_XML', path)
+    monkeypatch.setenv('VIRTUALDJ_XML_PATH', str(path))
 
     def write(records):
         root = ET.Element('VirtualDJ_Database')

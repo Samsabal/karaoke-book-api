@@ -7,6 +7,7 @@ from app.services.importer import (
     import_songs,
     read_virtualdj_database,
 )
+from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
 
 
 def main() -> None:
@@ -29,9 +30,12 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    print("Reading database.xml...")
-
-    songs = read_virtualdj_database("database.xml")
+    source = get_virtualdj_xml_path()
+    print(f"Reading {source}...")
+    try:
+        songs = read_virtualdj_database(source)
+    except VirtualDJSourceError as error:
+        parser.exit(1, f"Error: {error}\n")
 
     if args.limit is not None:
         songs = songs[: args.limit]
