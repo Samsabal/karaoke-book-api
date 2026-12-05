@@ -17,6 +17,7 @@ from app.services.corrections import load_corrections, save_correction
 from app.services import corrections as correction_storage
 from app.services.catalog_visibility import CatalogVisibilityEvaluator
 from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
+from app.services.writer_coordination import coordinated_writer
 
 
 router = APIRouter(
@@ -273,6 +274,7 @@ def get_unresolved_duplicates(
     }
 
 @router.post("/resolve-bulk")
+@coordinated_writer
 def resolve_songs(
     correction: BulkSongCorrection,
     session: Session = Depends(get_session),
@@ -299,6 +301,7 @@ def resolve_songs(
     try:
         # Serialize SQLite writers before reading validation/aggregation state.
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        session.expire_all()
         records = {record["filepath"]: record for record in _read_virtualdj_source()}
         imported = set(session.exec(select(SongVersion.filepath)).all())
         existing = load_corrections(target)
@@ -362,6 +365,7 @@ def resolve_songs(
 
 
 @router.post("/edit-metadata")
+@coordinated_writer
 def edit_song_metadata(
     correction: BulkSongCorrection,
     session: Session = Depends(get_session),
@@ -385,6 +389,7 @@ def edit_song_metadata(
     keep_backup = False
     try:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        session.expire_all()
         versions = session.exec(select(SongVersion).where(SongVersion.filepath.in_(paths))).all()
         by_path = {}
         for version in versions:
@@ -470,9 +475,24 @@ def edit_song_metadata(
 
 
 @router.post("/resolve")
+@coordinated_writer
 def resolve_song(
     correction: SongCorrection,
     session: Session = Depends(get_session),
+):
+    """Resolve one file under the shared writer gate and a SQLite write lock."""
+    try:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        session.expire_all()
+        return _resolve_song(correction, session)
+    except Exception:
+        session.rollback()
+        raise
+
+
+def _resolve_song(
+    correction: SongCorrection,
+    session: Session,
 ):
     """
     Manually resolve a played VirtualDJ record.
@@ -540,7 +560,7 @@ def resolve_song(
             detail="This file already has resolvable metadata",
         )
 
-    song, version = _apply_song_resolution(original, artist, title, session)
+    song, version = _apply_song_resolution(original, artist, title, session, recalculate_total=True)
 
     # Check whether the correction is already backed up.
     # This also validates that the JSON file is readable.
@@ -596,8 +616,8 @@ def resolve_song(
     }
 
 
-def _apply_song_resolution(original: dict, artist: str, title: str, session: Session):
-    """Stage one validated version using the single-file aggregation rules."""
+def _apply_song_resolution(original: dict, artist: str, title: str, session: Session, *, recalculate_total=False):
+    """Stage a validated version, optionally recalculating its Song total."""
     filepath = original["filepath"]
     play_count = original.get("play_count") or 0
     normalized_artist = " ".join(artist.casefold().split())
@@ -631,8 +651,13 @@ def _apply_song_resolution(original: dict, artist: str, title: str, session: Ses
         source="virtualdj",
     )
 
-    song.play_count += play_count
     session.add(song)
     session.add(version)
+    if recalculate_total:
+        session.flush()
+        song.play_count = session.exec(select(func.coalesce(func.sum(SongVersion.play_count), 0))
+                                       .where(SongVersion.song_id == song.id)).one()
+    else:
+        song.play_count += play_count
 
     return song, version

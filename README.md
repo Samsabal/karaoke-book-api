@@ -51,6 +51,16 @@ production. Plain HTTP is for local loopback development only.
 - Python 3.11+
 - See `requirements.txt` for packages to install (FastAPI, Uvicorn, SQLModel, etc.)
 
+## Writer coordination
+
+Synchronization, correction/metadata writes and visibility settings share the
+project-root `.catalog-writer.lock` across processes. Lock order is the optional
+nonblocking sync request guard, then this writer gate, then SQLite, then JSON
+read/modify/replace. Nested correction saves reuse the gate. All worker processes
+must share this lock file on a filesystem supporting OS file locks; do not delete
+or replace it while workers are running. Exceptions release the lock, and the OS
+releases it when a worker exits. SQLite/JSON crash recovery limitations remain.
+
 ## Tests
 
 Run from the project root:

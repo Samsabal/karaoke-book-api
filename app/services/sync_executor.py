@@ -11,12 +11,14 @@ from app.services.sync_planner import plan_virtualdj_sync, _path_key
 from app.services.importer import import_song, read_virtualdj_database, resolve_import_metadata, _normalize
 from app.services.corrections import load_corrections
 from app.services.virtualdj_source import get_virtualdj_xml_path
+from app.services.writer_coordination import coordinated_writer
 
 
 class StaleSyncPlanError(ValueError):
     """The planned source or stored version no longer matches."""
 
 
+@coordinated_writer
 def execute_virtualdj_sync(session: Session, plan: dict | None = None, *,
                           prepare_plan: Callable[[Session], dict] | None = None) -> dict:
     """Apply increases and resolvable imports under one SQLite write lock.

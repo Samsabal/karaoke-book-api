@@ -125,6 +125,9 @@ def test_resolution_merges_existing_song():
         session.refresh(existing_song)
 
         original_song_id = existing_song.id
+        session.add(SongVersion(song_id=original_song_id, filepath=r"Y:\Test\existing.mp3",
+                                filename="existing.mp3", play_count=100, source="virtualdj"))
+        session.commit()
 
         with patch(
             "app.api.validation.read_virtualdj_database",
@@ -147,7 +150,7 @@ def test_resolution_merges_existing_song():
         assert result["total_song_plays"] == 125
 
         songs = session.exec(select(Song)).all()
-        versions = session.exec(select(SongVersion)).all()
+        versions = session.exec(select(SongVersion).where(SongVersion.filepath == original_record["filepath"])).all()
 
         assert len(songs) == 1
         assert len(versions) == 1

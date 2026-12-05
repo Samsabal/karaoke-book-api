@@ -5,7 +5,6 @@ import os
 import re
 import tempfile
 from pathlib import Path, PureWindowsPath
-from threading import Lock
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,10 +14,10 @@ from sqlmodel import Session, select
 from app.db import get_session
 from app.models.song import Song
 from app.models.song_version import SongVersion
+from app.services.writer_coordination import catalog_writer
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 VISIBILITY_FILE = Path(__file__).resolve().parents[2] / "catalog_visibility.json"
-_settings_lock = Lock()
 
 
 class PublicSong(BaseModel):
@@ -178,7 +177,7 @@ def put_version_overrides(settings: VersionOverrides):
 def _update_settings(update):
     """Read, modify and atomically replace the shared settings document."""
     temporary_path = None
-    with _settings_lock:
+    with catalog_writer():
         try:
             data = _load_settings()
             update(data)

@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from app.services.writer_coordination import coordinated_writer
 
 
 CORRECTIONS_FILE = (
@@ -36,6 +37,7 @@ def load_corrections(path: Path | None = None) -> dict[str, dict[str, str]]:
     return data
 
 
+@coordinated_writer
 def save_correction(
     filepath: str,
     artist: str,
