@@ -1,8 +1,8 @@
-// Run with node test_duplicate_groups.js; no network or live data access.
+// Run with node tests/frontend/test_duplicate_groups.js; no network or live data access.
 const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert/strict');
-let script = fs.readFileSync('app/static/index.html', 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
+let script = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/index.html'), 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 script = script.slice(0, script.lastIndexOf('    loadDashboardStats();'));
 function element() {
     return { value: '', hidden: true, children: [], handlers: {},

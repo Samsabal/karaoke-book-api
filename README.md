@@ -23,6 +23,24 @@ Minimal FastAPI service to import a VirtualDJ catalog, normalize metadata for a 
 - Python 3.11+
 - See `requirements.txt` for packages to install (FastAPI, Uvicorn, SQLModel, etc.)
 
+## Tests
+
+Run from the project root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+Get-ChildItem tests/frontend/test_*.js | ForEach-Object {
+    node $_.FullName
+    if ($LASTEXITCODE -ne 0) { throw "Frontend test failed: $($_.Name)" }
+}
+```
+
+Python tests live in `tests/backend/`; `pytest.ini` configures discovery and
+project imports. Shared fixtures isolate correction and visibility settings in
+temporary files. JavaScript tests live in `tests/frontend/` and use mocked APIs;
+their dashboard paths resolve relative to the test files. Node.js is required
+for these checks. Tests do not require the application server or live data.
+
 ## Recommended repository contents
 - app/ (source)
 - requirements.txt

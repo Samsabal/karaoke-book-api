@@ -1,6 +1,6 @@
-// Run with node test_admin_visibility.js. All API responses are mocked.
+// Run with node tests/frontend/test_admin_visibility.js. All API responses are mocked.
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const html=fs.readFileSync('app/static/index.html','utf8');
+const html=fs.readFileSync(require('path').resolve(__dirname,'../../app/static/index.html'),'utf8');
 let script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
 script=script.slice(0,script.lastIndexOf('    loadDashboardStats();'));
 function node(){return {value:'',checked:false,open:false,hidden:true,children:[],handlers:{},
