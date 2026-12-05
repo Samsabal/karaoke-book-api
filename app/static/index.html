@@ -513,9 +513,14 @@
     </details>
     <details class="library dashboard-section" id="sync-preview-section">
         <summary><h2>VirtualDJ Synchronization</h2></summary>
-        <p>Read-only preview. No synchronization is executed or scheduled.</p>
-        <button id="sync-preview-check" type="button">Check for changes</button>
+        <p>Check for changes, then explicitly confirm synchronization. Nothing runs automatically.</p>
+        <div class="correction-actions">
+            <button id="sync-preview-check" type="button">Check for changes</button>
+            <button id="sync-apply" type="button" disabled>Apply synchronization</button>
+        </div>
         <p id="sync-preview-status" role="status">No preview requested.</p>
+        <p id="sync-execution-status" role="status"></p>
+        <ul id="sync-execution-results"></ul>
         <div id="sync-preview-result" hidden>
             <p id="sync-preview-source"></p>
             <p id="sync-preview-time"></p>
@@ -640,13 +645,74 @@
 </main>
 <script>
     let syncPreviewLoading = false;
+    let syncExecutionLoading = false;
+    let syncApplicablePreview = null;
+
+    function updateSyncControls() {
+        document.getElementById("sync-preview-check").disabled = syncPreviewLoading || syncExecutionLoading;
+        document.getElementById("sync-apply").disabled = syncPreviewLoading || syncExecutionLoading || !syncApplicablePreview;
+    }
+
+    async function applySynchronization() {
+        if (syncPreviewLoading || syncExecutionLoading || !syncApplicablePreview) return;
+        const preview = syncApplicablePreview;
+        if (!window.confirm(
+            `Apply synchronization: ${preview.updates} count updates (+${preview.increase} plays), ` +
+            `${preview.imports} expected imports (+${preview.addedPlays} plays). ` +
+            `Total expected increase: ${preview.increase + preview.addedPlays} plays?`
+        )) return;
+        // Every submitted attempt requires a fresh check before another attempt.
+        syncApplicablePreview = null;
+        syncExecutionLoading = true;
+        updateSyncControls();
+        const status = document.getElementById("sync-execution-status");
+        const list = document.getElementById("sync-execution-results");
+        status.textContent = "Applying synchronization...";
+        list.textContent = "";
+        document.getElementById("sync-preview-status").textContent = "Preview submitted. A fresh check is required before applying again.";
+        try {
+            const response = await fetch("/api/sync/execute", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ preview_id: preview.id })
+            });
+            const data = await response.json();
+            if (!response.ok) {
+                if (response.status === 409) {
+                    document.getElementById("sync-preview-status").textContent = "Preview is stale or synchronization is busy. Check for changes again.";
+                }
+                throw new Error(data.detail || `HTTP ${response.status}`);
+            }
+            for (const [label, values] of [["Applied", data.applied], ["Skipped", data.skipped], ["Play totals", data.play_totals]]) {
+                if (!values || typeof values !== "object" || Object.values(values).some(value => !Number.isFinite(value))) {
+                    throw new Error("Invalid execution response; check for changes to verify the outcome");
+                }
+                const item = document.createElement("li");
+                item.textContent = `${label}: ` + Object.entries(values)
+                    .map(([key, value]) => `${key.replace(/_/g, " ")}: ${value.toLocaleString()}`).join("; ");
+                list.appendChild(item);
+            }
+            status.textContent = "Synchronization completed. Check for changes for a fresh preview.";
+            document.getElementById("sync-preview-status").textContent = "Synchronization applied. Preview invalidated; check for changes again.";
+            document.getElementById("sync-preview-applicable").textContent = "Previous preview shown for reference. A fresh check is required before applying again.";
+            const refreshes = await Promise.allSettled([
+                loadDashboardStats(), loadLibrary(document.getElementById("song-search").value),
+                loadValidationStats(), loadUnresolvedSongs(true), loadPublicCatalog(true)
+            ]);
+            if (refreshes.some(result => result.status === "rejected")) status.textContent += " Some views could not refresh.";
+        } catch (error) {
+            status.textContent = `Synchronization error: ${error.message}. Check for changes before retrying.`;
+        } finally {
+            syncExecutionLoading = false;
+            updateSyncControls();
+        }
+    }
 
     async function loadSyncPreview() {
-        if (syncPreviewLoading) return;
+        if (syncPreviewLoading || syncExecutionLoading) return;
+        syncApplicablePreview = null;
         syncPreviewLoading = true;
-        const button = document.getElementById("sync-preview-check");
         const status = document.getElementById("sync-preview-status");
-        button.disabled = true;
+        updateSyncControls();
         status.textContent = "Checking for changes... Previous results, if shown, are from the last successful check.";
         try {
             const response = await fetch("/api/sync/preview");
@@ -668,7 +734,7 @@
                 ["total_play_increase", "Existing-version play increase", "Applicable"],
                 ["total_play_decrease", "Existing-version play decrease", "Skipped"]
             ];
-            if (!source || typeof source.path !== "string" || !data.preview_id ||
+            if (!source || typeof source.path !== "string" || !/^[a-f0-9]{64}$/.test(data.preview_id) ||
                 categories.some(([key]) => !Number.isFinite(summary?.[key])) ||
                 ["potential_moves", "ambiguous_moves", "ambiguous", "newly_played", "increased", "decreased"]
                     .some(key => !Array.isArray(plan?.[key]))) throw new Error("Invalid preview response");
@@ -714,15 +780,20 @@
             status.textContent = summary.increased || imports.length
                 ? "Preview ready. Review applicable and skipped categories below."
                 : "No applicable changes. Any skipped or review-only items are shown below.";
+            if (summary.increased || imports.length) syncApplicablePreview = {
+                id: data.preview_id, updates: summary.increased, increase: summary.total_play_increase,
+                imports: imports.length, addedPlays
+            };
         } catch (error) {
             status.textContent = `Could not check synchronization: ${error.message}`;
         } finally {
             syncPreviewLoading = false;
-            button.disabled = false;
+            updateSyncControls();
         }
     }
 
     document.getElementById("sync-preview-check").addEventListener("click", loadSyncPreview);
+    document.getElementById("sync-apply").addEventListener("click", applySynchronization);
 
     function adminHideExcluded() {
         return document.getElementById("admin-hide-excluded").checked;
