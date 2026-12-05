@@ -61,6 +61,58 @@ must share this lock file on a filesystem supporting OS file locks; do not delet
 or replace it while workers are running. Exceptions release the lock, and the OS
 releases it when a worker exits. SQLite/JSON crash recovery limitations remain.
 
+## Backup and recovery
+
+`KARAOKE_DB_PATH` selects the SQLite file. Unset or empty uses project-root
+`karaoke.db`; relative paths resolve against the project root, independent of the
+working directory. Set it before starting any server, importer or maintenance
+command; all processes must use the same setting. Create its parent directory
+first when choosing a new location. For example:
+
+```powershell
+$env:KARAOKE_DB_PATH = 'C:\SalonTropicaData\karaoke.db'
+python -m app.backup backup --directory 'D:\SalonTropicaBackups'
+python -m app.backup verify 'D:\SalonTropicaBackups\<timestamp-id>'
+```
+
+Without `--directory`, backups go to project-root `backups/` (ignored by Git).
+Each new, timestamped set contains a SQLite backup-API snapshot, byte-preserved
+`manual_corrections.json` and `catalog_visibility.json`, and a checksum manifest.
+Missing files are explicitly recorded and never created by backup. Integrity
+checks cover SQLite structure/foreign keys, JSON validity and SHA-256 checksums.
+Incomplete sets are retained for diagnosis and rejected by verification. Existing
+sets are never reused. Store sets on protected storage, preferably a separate
+disk with an additional off-machine copy; checksums detect damage, not tampering.
+The VirtualDJ source XML and credentials are not included.
+
+Backup holds the shared writer gate across SQLite and JSON reads, coordinating
+with the application's synchronization, metadata and visibility writers. External
+tools that bypass that gate must be stopped for a consistent multi-file snapshot.
+
+For restoration, **stop all servers, importers, SQLite tools and other clients**.
+Use the intended `KARAOKE_DB_PATH` setting; restoration targets that location and
+the project-root JSON files, rather than the original paths in the manifest:
+
+```powershell
+python -m app.backup restore 'D:\SalonTropicaBackups\<timestamp-id>' --offline --confirm RESTORE --safety-directory 'D:\SalonTropicaBackups'
+```
+
+Both flags are required. The command rejects active SQLite transactions and
+remaining SQLite WAL/SHM/journal files; idle clients cannot be detected, so the
+operator must stop them too. Close/checkpoint clients normally; do not delete
+SQLite sidecars to bypass this check. Input integrity is checked before any data
+replacement. A separate safety set preserves current data, including missing
+files, before restoration begins. A file marked missing in the selected set is
+removed from the destination. Ordinary failures attempt to restore the previous
+data and report the safety-set location; keep all sets until recovery is verified.
+
+Multi-file restoration is not atomic across process crashes or power loss, and
+rollback can itself fail if storage is unavailable. After an interruption, stop
+all clients and restore the reported safety set (or another verified set). Corrupt
+current data is preserved as a forensic safety copy marked invalid; it is not an
+automatically restorable set. Resolve storage errors before retrying and inspect
+the reported safety copy manually if necessary. Restart only after verification.
+
 ## Tests
 
 Run from the project root:

@@ -19,3 +19,4 @@ Thumbs.db
 manual_corrections*
 catalog_visibility.json
 .catalog-writer.lock
+/backups/

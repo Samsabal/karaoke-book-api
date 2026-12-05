@@ -1,7 +1,9 @@
 from sqlmodel import SQLModel, Session, create_engine
+from sqlalchemy.engine import URL
+from app.services.database_path import get_database_path
 
 
-DATABASE_URL = "sqlite:///karaoke.db"
+DATABASE_URL = URL.create("sqlite", database=str(get_database_path()))
 
 engine = create_engine(
     DATABASE_URL,
