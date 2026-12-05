@@ -16,4 +16,5 @@ database.xml
 Thumbs.db
 
 # Custom ignores
-manual_corrections.json
+manual_corrections*
+catalog_visibility.json
