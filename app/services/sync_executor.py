@@ -1,5 +1,6 @@
 """Transactional count increases and resolvable new versions; no file reconciliation."""
 from pathlib import Path
+from collections.abc import Callable
 
 from sqlalchemy import func, update
 from sqlmodel import Session, select
@@ -16,12 +17,15 @@ class StaleSyncPlanError(ValueError):
     """The planned source or stored version no longer matches."""
 
 
-def execute_virtualdj_sync(session: Session, plan: dict | None = None) -> dict:
+def execute_virtualdj_sync(session: Session, plan: dict | None = None, *,
+                          prepare_plan: Callable[[Session], dict] | None = None) -> dict:
     """Apply increases and resolvable imports under one SQLite write lock.
 
     Owns its transaction. A clean session with only prior reads is supported;
     pending edits or an existing SQLite transaction are rejected untouched.
     Supplied plans are revalidated, never trusted as instructions to overwrite.
+    An optional prepare_plan callback validates/returns a plan under the same
+    write lock used for execution, without a validation-to-write race window.
     """
     if session.new or session.dirty or session.deleted:
         raise ValueError("Synchronization requires a session without pending changes")
@@ -32,9 +36,11 @@ def execute_virtualdj_sync(session: Session, plan: dict | None = None) -> dict:
         raise ValueError("Synchronization must own the SQLite transaction")
 
     try:
-        planned = plan if plan is not None else plan_virtualdj_sync(session)
+        planned = plan if plan is not None else (plan_virtualdj_sync(session) if prepare_plan is None else None)
         session.rollback()  # End any planning/read-only Session transaction.
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if prepare_plan is not None:
+            planned = prepare_plan(session)
         source_path = get_virtualdj_xml_path()
         snapshot = source_path.read_bytes()
         current = plan_virtualdj_sync(session)

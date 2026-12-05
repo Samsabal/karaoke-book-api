@@ -1,9 +1,13 @@
-"""Read-only synchronization previews; no execution routes or stored previews."""
+"""Synchronization previews and explicitly requested, preview-validated execution."""
 import hashlib
 import json
 from pathlib import Path
+from threading import Lock
+from hmac import compare_digest
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
 from app.db import get_session
@@ -12,8 +16,15 @@ from app.models.song_version import SongVersion
 from app.services import corrections
 from app.services.sync_planner import plan_virtualdj_sync
 from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
+from app.services.sync_executor import execute_virtualdj_sync, StaleSyncPlanError
 
 router = APIRouter(prefix="/sync", tags=["sync"])
+_execution_lock = Lock()
+
+
+class SyncExecutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preview_id: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def _digest(value):
@@ -80,3 +91,42 @@ def get_sync_preview(session: Session = Depends(get_session)):
     return {"preview_id": _digest(fingerprint), "source_snapshot": source_snapshot,
             "corrections_snapshot": corrections_snapshot, "database_snapshot": database_snapshot,
             "summary": summary, "plan": plan}
+
+
+@router.post("/execute")
+def execute_sync(request: SyncExecutionRequest, session: Session = Depends(get_session)):
+    if not _execution_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Synchronization is already running; request a fresh preview afterward")
+    try:
+        validated = None
+        def prepare_plan(locked_session):
+            nonlocal validated
+            locked_session.expire_all()
+            validated = get_sync_preview(locked_session)
+            if not compare_digest(request.preview_id, validated["preview_id"]):
+                raise StaleSyncPlanError("Stale preview")
+            return validated["plan"]
+
+        applied = execute_virtualdj_sync(session, prepare_plan=prepare_plan)
+        summary = validated["summary"]
+        skipped = {key: summary[key] for key in (
+            "unchanged", "decreased", "unresolved", "missing", "ambiguous_paths",
+            "ambiguous_versions", "ambiguous_xml_records", "potential_moves", "ambiguous_moves")}
+        skipped["resolvable_not_imported"] = summary["new_resolvable"] - applied["imported_versions"]
+        return {"preview_id": request.preview_id, "applied": applied, "skipped": skipped,
+                "play_totals": {"existing_version_increase": applied["total_play_increase"],
+                                "imported_plays": applied["added_plays"],
+                                "total_added_plays": applied["total_play_increase"] + applied["added_plays"],
+                                "decreased_plays_skipped": summary["total_play_decrease"]}}
+    except StaleSyncPlanError as error:
+        raise HTTPException(status_code=409, detail="Synchronization preview is stale; request a fresh preview") from error
+    except HTTPException:
+        raise
+    except OperationalError as error:
+        if "locked" in str(error).lower() or "busy" in str(error).lower():
+            raise HTTPException(status_code=409, detail="Database is busy; request a fresh preview and retry") from error
+        raise HTTPException(status_code=500, detail="Synchronization failed; changes rolled back") from error
+    except Exception as error:
+        raise HTTPException(status_code=500, detail="Synchronization failed; changes rolled back") from error
+    finally:
+        _execution_lock.release()
