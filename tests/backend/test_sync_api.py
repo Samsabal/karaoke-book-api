@@ -140,8 +140,8 @@ def test_source_errors_are_clear(api,monkeypatch,failure):
 def test_input_change_during_preview_is_rejected(api,monkeypatch,change):
     request,xml,_,engine,_=api
     original=sync.plan_virtualdj_sync
-    def changed(session):
-        plan=original(session)
+    def changed(session, **kwargs):
+        plan=original(session, **kwargs)
         if change=='xml': xml.write_bytes(xml.read_bytes()+b'\n')
         elif change=='corrections': corrections.save_correction(r'Y:\opaque.zip','Other','Title')
         else:

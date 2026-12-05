@@ -10,7 +10,7 @@ from app.api.catalog import normalize_folder_path
 from app.models.song_version import SongVersion
 from app.services.corrections import load_corrections
 from app.services.importer import read_virtualdj_database, resolve_import_metadata
-from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
+from app.services.virtualdj_source import read_xml_snapshot, VirtualDJSourceError
 
 
 def _path_key(filepath: str) -> str:
@@ -72,16 +72,16 @@ def _add_move_candidates(plan, source, stored):
         plan[category].append(link)
 
 
-def _read_source():
+def _read_source(snapshot=None):
     """Check structure/counts and reject a source that changes during parsing.
 
     Missing PlayCount is valid for new, unplayed XML records (importer default),
     but cannot safely establish a changed count for an existing version.
     """
-    path = get_virtualdj_xml_path()
+    snapshot = snapshot or read_xml_snapshot()
+    path = snapshot.path
     try:
-        snapshot = path.read_bytes()
-        root = ET.fromstring(snapshot)
+        root = snapshot.root()
         elements = root.findall("Song")
         if root.tag != "VirtualDJ_Database" or not elements:
             raise ValueError("Expected a nonempty VirtualDJ_Database")
@@ -102,17 +102,17 @@ def _read_source():
             if count is not None:
                 explicit_counts.add(key)
             expected.append((filepath, plays))
-        records = read_virtualdj_database(path)
+        records = read_virtualdj_database(snapshot)
         if [(r.get("filepath"), r.get("play_count")) for r in records] != expected:
             raise ValueError("Incomplete source parsing")
-        if path.read_bytes() != snapshot:
+        if read_xml_snapshot(path) != snapshot:
             raise ValueError("Source changed during reading; retry with a stable XML snapshot")
         return path, records, explicit_counts
     except (OSError, ET.ParseError, ValueError) as error:
         raise VirtualDJSourceError(f"Cannot plan synchronization from {path}: {error}") from error
 
 
-def plan_virtualdj_sync(session: Session) -> dict:
+def plan_virtualdj_sync(session: Session, snapshot=None) -> dict:
     """Compare a validated XML snapshot to VirtualDJ versions without mutation.
 
     Ambiguous paths are reported separately and excluded from all actionable
@@ -120,7 +120,8 @@ def plan_virtualdj_sync(session: Session) -> dict:
     Move hints are separate from base categories, so reconciliation is unchanged.
     No confirmed identity inference, metadata update, deletion, or visibility filtering.
     """
-    path, records, explicit_counts = _read_source()
+    snapshot = snapshot or read_xml_snapshot()
+    path, records, explicit_counts = _read_source(snapshot)
     corrections = load_corrections()
     source, stored = defaultdict(list), defaultdict(list)
     for record in records:
@@ -132,7 +133,7 @@ def plan_virtualdj_sync(session: Session) -> dict:
             raise ValueError(f"Invalid stored play count for version {version.id}")
         stored[_path_key(version.filepath)].append(version)
 
-    plan = {"source_path": str(path), "newly_played": [], "increased": [],
+    plan = {"source_path": str(path), "source_snapshot": snapshot.fingerprint(), "newly_played": [], "increased": [],
             "decreased": [], "unchanged": [], "missing": [], "ambiguous": []}
     for key in sorted(source.keys() | stored.keys()):
         incoming, existing = source[key], stored[key]

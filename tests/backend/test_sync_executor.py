@@ -140,8 +140,8 @@ def test_source_change_after_planning_is_rejected(sync,monkeypatch):
     session,_,write,_ = sync
     real_planner = executor.plan_virtualdj_sync
     calls = []
-    def stale(session):
-        plan = real_planner(session)
+    def stale(session, **kwargs):
+        plan = real_planner(session, **kwargs)
         calls.append(plan)
         if len(calls) == 2:
             write([(r'Y:\up1.mp3',99)])
@@ -150,6 +150,43 @@ def test_source_change_after_planning_is_rejected(sync,monkeypatch):
     before = snapshot(session)
     with pytest.raises(executor.StaleSyncPlanError,match='XML source changed'):
         executor.execute_virtualdj_sync(session)
+    assert snapshot(session) == before
+
+
+@pytest.mark.parametrize('change', ['whitespace', 'replacement'])
+def test_exact_snapshot_required_even_when_planned_counts_match(sync, change):
+    session,xml,_,_ = sync
+    plan = plan_virtualdj_sync(session)
+    before = snapshot(session)
+    if change == 'whitespace':
+        xml.write_bytes(xml.read_bytes() + b'\n')
+    else:
+        replacement = xml.with_suffix('.next')
+        replacement.write_bytes(xml.read_bytes())
+        replacement.replace(xml)
+    with pytest.raises(executor.StaleSyncPlanError, match='snapshot changed'):
+        executor.execute_virtualdj_sync(session, plan)
+    assert snapshot(session) == before
+
+
+def test_source_replacement_after_updates_rolls_back(sync, monkeypatch):
+    session,xml,_,_ = sync
+    before = snapshot(session)
+    original = session.execute
+    changed = False
+    def replace_after_update(statement, *args, **kwargs):
+        nonlocal changed
+        result = original(statement, *args, **kwargs)
+        if getattr(statement, 'is_update', False) and not changed:
+            changed = True
+            replacement = xml.with_suffix('.next')
+            replacement.write_bytes(xml.read_bytes())
+            replacement.replace(xml)
+        return result
+    monkeypatch.setattr(session, 'execute', replace_after_update)
+    with pytest.raises(executor.StaleSyncPlanError, match='XML source changed before commit'):
+        executor.execute_virtualdj_sync(session)
+    monkeypatch.setattr(session, 'execute', original)
     assert snapshot(session) == before
 
 

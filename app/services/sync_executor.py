@@ -10,7 +10,7 @@ from app.models.song_version import SongVersion
 from app.services.sync_planner import plan_virtualdj_sync, _path_key
 from app.services.importer import import_song, read_virtualdj_database, resolve_import_metadata, _normalize
 from app.services.corrections import load_corrections
-from app.services.virtualdj_source import get_virtualdj_xml_path
+from app.services.virtualdj_source import get_virtualdj_xml_path, read_xml_snapshot
 from app.services.writer_coordination import coordinated_writer
 
 
@@ -44,11 +44,13 @@ def execute_virtualdj_sync(session: Session, plan: dict | None = None, *,
         if prepare_plan is not None:
             planned = prepare_plan(session)
         source_path = get_virtualdj_xml_path()
-        snapshot = source_path.read_bytes()
-        current = plan_virtualdj_sync(session)
+        snapshot = read_xml_snapshot(source_path)
+        current = plan_virtualdj_sync(session, snapshot=snapshot)
         if (Path(planned["source_path"]).resolve() != source_path
                 or Path(current["source_path"]).resolve() != source_path):
             raise StaleSyncPlanError("Configured XML source changed")
+        if planned.get("source_snapshot") != snapshot.fingerprint():
+            raise StaleSyncPlanError("XML snapshot changed since planning")
         fresh = {row["version_id"]: row for row in current["increased"]}
         fields = ("normalized_filepath", "version_id", "filepath", "stored_filepath",
                   "old_play_count", "new_play_count", "difference")
@@ -77,7 +79,7 @@ def execute_virtualdj_sync(session: Session, plan: dict | None = None, *,
                             if row["resolvable"] and row["normalized_filepath"] not in blocked_paths]
         corrections = load_corrections() if proposed_imports else {}
         records = {_path_key(record["filepath"]): record
-                   for record in read_virtualdj_database(source_path)} if proposed_imports else {}
+                   for record in read_virtualdj_database(snapshot)} if proposed_imports else {}
         songs = session.exec(select(Song)).all() if proposed_imports else []
         known_song_ids = {song.id for song in songs}
         song_cache, ambiguous_songs = {}, set()
@@ -103,7 +105,7 @@ def execute_virtualdj_sync(session: Session, plan: dict | None = None, *,
             if song_key in ambiguous_songs:
                 raise StaleSyncPlanError("Import matches multiple existing logical Songs")
             imports.append(record)
-        if source_path.read_bytes() != snapshot:
+        if read_xml_snapshot(source_path) != snapshot:
             raise StaleSyncPlanError("XML source changed during revalidation")
 
         for row in candidates:
@@ -132,6 +134,8 @@ def execute_virtualdj_sync(session: Session, plan: dict | None = None, *,
                                      .execution_options(synchronize_session=False))
             if result.rowcount != 1:
                 raise StaleSyncPlanError("Affected Song disappeared")
+        if read_xml_snapshot(source_path) != snapshot:
+            raise StaleSyncPlanError("XML source changed before commit")
         session.commit()
         session.expire_all()
         return {"updated_versions": len(candidates), "affected_songs": len(affected),

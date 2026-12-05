@@ -15,7 +15,7 @@ from app.models.song import Song
 from app.models.song_version import SongVersion
 from app.services import corrections
 from app.services.sync_planner import plan_virtualdj_sync
-from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
+from app.services.virtualdj_source import read_xml_snapshot, VirtualDJSourceError
 from app.services.sync_executor import execute_virtualdj_sync, StaleSyncPlanError
 
 router = APIRouter(prefix="/sync", tags=["sync"])
@@ -61,14 +61,15 @@ def get_sync_preview(session: Session = Depends(get_session)):
     The identifier is a content/state fingerprint, not execution authorization.
     """
     try:
-        source = get_virtualdj_xml_path()
+        snapshot = read_xml_snapshot()
+        source = snapshot.path
         with session.no_autoflush:
-            source_snapshot = _file_snapshot(source)
+            source_snapshot = snapshot.fingerprint()
             corrections_snapshot = _file_snapshot(corrections.CORRECTIONS_FILE, optional=True)
             database_snapshot = _database_snapshot(session)
-            plan = plan_virtualdj_sync(session)
+            plan = plan_virtualdj_sync(session, snapshot=snapshot)
             if (Path(plan["source_path"]).resolve() != source
-                    or _file_snapshot(source) != source_snapshot
+                    or read_xml_snapshot(source) != snapshot
                     or _file_snapshot(corrections.CORRECTIONS_FILE, optional=True) != corrections_snapshot
                     or _database_snapshot(session) != database_snapshot):
                 raise HTTPException(status_code=409, detail="Synchronization inputs changed; request a fresh preview")

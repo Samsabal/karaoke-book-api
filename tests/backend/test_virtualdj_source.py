@@ -49,7 +49,8 @@ def test_absolute_override_and_validation_use_same_reader(project, monkeypatch):
 def test_clear_reader_errors(project,monkeypatch,failure):
     path=project/'database.xml'
     if failure=='permission':
-        monkeypatch.setattr(importer.ET,'parse',Mock(side_effect=PermissionError('Access denied')))
+        write_xml(path)
+        monkeypatch.setattr(source.Path,'open',Mock(side_effect=PermissionError('Access denied')))
     elif failure=='malformed':
         path.write_text('<broken')
     with pytest.raises(source.VirtualDJSourceError) as error:

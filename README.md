@@ -61,6 +61,25 @@ must share this lock file on a filesystem supporting OS file locks; do not delet
 or replace it while workers are running. Exceptions release the lock, and the OS
 releases it when a worker exits. SQLite/JSON crash recovery limitations remain.
 
+## VirtualDJ XML snapshots
+
+XML consumers share a stable snapshot reader: it compares file identity, size
+and modification/change timestamps around two reads from one open handle. It
+rejects observed writes, truncation and replacement, and validates XML before
+returning immutable bytes. Synchronization hashes, parses and plans from those
+same bytes; execution revalidates the preview under its writer/SQLite locks and
+checks the source again before commit. Source failures roll back execution.
+
+Publish complete exports to a temporary file on the same filesystem, flush/close
+it, then atomically replace the configured `VIRTUALDJ_XML_PATH`. Avoid editing
+the published file in place. Readers never modify the original XML. Source
+writers do not share the application lock: a change after the final check cannot
+be prevented, but execution still applies only the validated immutable snapshot.
+Filesystem metadata checks are best effort (especially on network filesystems);
+a stable, well-formed partial export cannot be distinguished reliably from an
+intentionally smaller catalog without an external completion protocol. Missing
+paths remain informational and are never automatically deleted or moved.
+
 ## Backup and recovery
 
 `KARAOKE_DB_PATH` selects the SQLite file. Unset or empty uses project-root

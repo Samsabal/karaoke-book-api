@@ -145,8 +145,8 @@ def test_incomplete_reader_and_changed_snapshot_rejected(source,database,monkeyp
     monkeypatch.setattr(planner,'read_virtualdj_database',lambda _:[])
     with pytest.raises(VirtualDJSourceError,match='Incomplete'):
         planner.plan_virtualdj_sync(database)
-    def changed(path):
-        records = real_reader(path)
+    def changed(snapshot):
+        records = real_reader(snapshot)
         path.write_bytes(path.read_bytes()+b'\n')
         return records
     monkeypatch.setattr(planner,'read_virtualdj_database',changed)
