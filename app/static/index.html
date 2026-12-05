@@ -511,6 +511,27 @@
             Loading validation statistics...
         </p>
     </details>
+    <details class="library dashboard-section" id="sync-preview-section">
+        <summary><h2>VirtualDJ Synchronization</h2></summary>
+        <p>Read-only preview. No synchronization is executed or scheduled.</p>
+        <button id="sync-preview-check" type="button">Check for changes</button>
+        <p id="sync-preview-status" role="status">No preview requested.</p>
+        <div id="sync-preview-result" hidden>
+            <p id="sync-preview-source"></p>
+            <p id="sync-preview-time"></p>
+            <p id="sync-preview-id"></p>
+            <p id="sync-preview-applicable"></p>
+            <table>
+                <thead><tr><th>Category</th><th>Count / plays</th><th>Handling</th></tr></thead>
+                <tbody id="sync-preview-summary"></tbody>
+            </table>
+            <p>Move candidates overlap missing/new counts and are excluded from applicable imports. They are not confirmed identities.</p>
+            <details><summary>Potential moves</summary><ul id="sync-preview-moves"></ul></details>
+            <details><summary>Ambiguous move candidates</summary><ul id="sync-preview-ambiguous-moves"></ul></details>
+            <details><summary>Ambiguous normalized paths</summary><ul id="sync-preview-ambiguous-paths"></ul></details>
+            <details><summary>Play-count changes</summary><ul id="sync-preview-differences"></ul></details>
+        </div>
+    </details>
     <details class="library dashboard-section" id="folder-exclusions-section">
         <summary><h2>Folder Exclusions</h2></summary>
         <p>Saved preferences apply to the public preview and optional admin visibility filter. The importer is unchanged.</p>
@@ -618,6 +639,91 @@
     </div>
 </main>
 <script>
+    let syncPreviewLoading = false;
+
+    async function loadSyncPreview() {
+        if (syncPreviewLoading) return;
+        syncPreviewLoading = true;
+        const button = document.getElementById("sync-preview-check");
+        const status = document.getElementById("sync-preview-status");
+        button.disabled = true;
+        status.textContent = "Checking for changes... Previous results, if shown, are from the last successful check.";
+        try {
+            const response = await fetch("/api/sync/preview");
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+            const { summary, plan, source_snapshot: source } = data;
+            const categories = [
+                ["unchanged", "Unchanged versions", "No change"],
+                ["increased", "Increased versions", "Applicable"],
+                ["decreased", "Decreased versions", "Skipped"],
+                ["new_resolvable", "New resolvable files (includes move candidates)", "Only non-candidates applicable"],
+                ["unresolved", "Unresolved new files", "Skipped"],
+                ["missing", "Missing versions", "Skipped; retained"],
+                ["ambiguous_paths", "Ambiguous normalized paths", "Skipped"],
+                ["ambiguous_versions", "Versions at ambiguous paths", "Skipped"],
+                ["ambiguous_xml_records", "XML records at ambiguous paths", "Skipped"],
+                ["potential_moves", "Potential move links", "Review only"],
+                ["ambiguous_moves", "Ambiguous move links", "Review only"],
+                ["total_play_increase", "Existing-version play increase", "Applicable"],
+                ["total_play_decrease", "Existing-version play decrease", "Skipped"]
+            ];
+            if (!source || typeof source.path !== "string" || !data.preview_id ||
+                categories.some(([key]) => !Number.isFinite(summary?.[key])) ||
+                ["potential_moves", "ambiguous_moves", "ambiguous", "newly_played", "increased", "decreased"]
+                    .some(key => !Array.isArray(plan?.[key]))) throw new Error("Invalid preview response");
+            const blocked = new Set([...plan.potential_moves, ...plan.ambiguous_moves].map(row => row.normalized_filepath));
+            const imports = plan.newly_played.filter(row => row.resolvable && !blocked.has(row.normalized_filepath));
+            const addedPlays = imports.reduce((total, row) => total + row.new_play_count, 0);
+            document.getElementById("sync-preview-source").textContent =
+                `Source: ${source.path} · ${source.size_bytes.toLocaleString()} bytes · SHA-256: ${source.sha256} · ` +
+                `Modified: ${new Date(source.modified_time_ns / 1000000).toLocaleString()}`;
+            document.getElementById("sync-preview-time").textContent = `Last preview: ${new Date().toLocaleString()}`;
+            document.getElementById("sync-preview-id").textContent = `Preview ID: ${data.preview_id}`;
+            document.getElementById("sync-preview-applicable").textContent =
+                `Potentially applicable: ${summary.increased} count updates (+${summary.total_play_increase} plays); ` +
+                `${imports.length} new imports (+${addedPlays} plays). Nothing has been applied.`;
+            const table = document.getElementById("sync-preview-summary");
+            table.textContent = "";
+            for (const [key, label, handling] of categories) {
+                const row = document.createElement("tr");
+                for (const text of [label, summary[key].toLocaleString(), handling]) {
+                    const cell = document.createElement("td");
+                    cell.textContent = text;
+                    row.appendChild(cell);
+                }
+                table.appendChild(row);
+            }
+            const render = (id, rows, describe) => {
+                const list = document.getElementById(id);
+                list.textContent = "";
+                for (const row of rows.length ? rows : [null]) {
+                    const item = document.createElement("li");
+                    item.textContent = row ? describe(row) : "None.";
+                    list.appendChild(item);
+                }
+            };
+            const move = row => `${row.old_filepath} → ${row.new_filepath} · Evidence: ${row.evidence.join(", ")} · Candidate only`;
+            render("sync-preview-moves", plan.potential_moves, move);
+            render("sync-preview-ambiguous-moves", plan.ambiguous_moves, move);
+            render("sync-preview-ambiguous-paths", plan.ambiguous, row =>
+                `${row.normalized_filepath} · ${row.stored_versions.length} stored versions / ${row.xml_records.length} XML records`);
+            render("sync-preview-differences", [...plan.increased, ...plan.decreased], row =>
+                `${row.filepath}: ${row.old_play_count} → ${row.new_play_count} (${row.difference > 0 ? "+" : ""}${row.difference} plays) · ${row.difference > 0 ? "Applicable" : "Skipped"}`);
+            document.getElementById("sync-preview-result").hidden = false;
+            status.textContent = summary.increased || imports.length
+                ? "Preview ready. Review applicable and skipped categories below."
+                : "No applicable changes. Any skipped or review-only items are shown below.";
+        } catch (error) {
+            status.textContent = `Could not check synchronization: ${error.message}`;
+        } finally {
+            syncPreviewLoading = false;
+            button.disabled = false;
+        }
+    }
+
+    document.getElementById("sync-preview-check").addEventListener("click", loadSyncPreview);
+
     function adminHideExcluded() {
         return document.getElementById("admin-hide-excluded").checked;
     }
