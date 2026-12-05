@@ -30,7 +30,7 @@ def sync(tmp_path, monkeypatch):
             ET.SubElement(song,'Infos',PlayCount=str(plays))
         ET.ElementTree(root).write(xml,encoding='utf-8')
     write()
-    corrections.save_correction(r'Y:\new.mp3','Manual Artist','Manual Title')
+    corrections.save_correction(r'Y:\ignored.mp3','Manual Artist','Manual Title')
     visibility = tmp_path / 'visibility.json'
     visibility.write_text('{"excluded_folders":["Y:\\\\"],"custom":7}')
     engine = create_engine('sqlite:///'+str(tmp_path/'karaoke.db'))
@@ -64,14 +64,16 @@ def test_assign_counts_recalculate_all_versions_and_idempotence(sync):
     before_corrections = corrections.CORRECTIONS_FILE.read_bytes()
     before_visibility = visibility.read_bytes()
     assert executor.execute_virtualdj_sync(session) == {
-        'updated_versions':3,'affected_songs':2,'total_play_increase':11}
+        'updated_versions':3,'affected_songs':2,'total_play_increase':11,
+        'created_songs':0,'imported_versions':0,'added_plays':0}
     versions,songs = snapshot(session)
     assert [v['play_count'] for v in versions] == [15,8,20,7,9,100,4,8,2,3]
     assert [s['play_count'] for s in songs] == [159,17]
     for before,after in zip(before_versions+before_songs,versions+songs):
         assert {k:v for k,v in before.items() if k!='play_count'} == {k:v for k,v in after.items() if k!='play_count'}
     assert executor.execute_virtualdj_sync(session) == {
-        'updated_versions':0,'affected_songs':0,'total_play_increase':0}
+        'updated_versions':0,'affected_songs':0,'total_play_increase':0,
+        'created_songs':0,'imported_versions':0,'added_plays':0}
     assert snapshot(session) == (versions,songs)
     assert xml.read_bytes() == before_xml
     assert corrections.CORRECTIONS_FILE.read_bytes() == before_corrections
@@ -83,7 +85,8 @@ def test_precomputed_plan_and_normalized_case_paths(sync):
     write([('y:/UP1.mp3',15)])
     plan = plan_virtualdj_sync(session)
     result = executor.execute_virtualdj_sync(session,plan)
-    assert result == {'updated_versions':1,'affected_songs':1,'total_play_increase':5}
+    assert result == {'updated_versions':1,'affected_songs':1,'total_play_increase':5,
+                      'created_songs':0,'imported_versions':0,'added_plays':0}
     assert session.get(SongVersion,1).filepath == r'Y:\up1.mp3'
 
 
@@ -181,5 +184,98 @@ def test_invalid_xml_does_not_change_database(sync):
     before = snapshot(session)
     xml.write_text('<broken')
     with pytest.raises(VirtualDJSourceError):
+        executor.execute_virtualdj_sync(session)
+    assert snapshot(session) == before
+
+
+def test_imports_reuse_songs_manual_corrections_and_are_idempotent(sync):
+    session,xml,write,visibility = sync
+    corrections.save_correction(r'Y:\new.mp3','New Artist','New Title')
+    corrections.save_correction(r'Y:\extra.zip','New Artist','New Title')
+    write([(r'Y:\up1.mp3',15), (r'Y:\stored artist - title.mp3',6),
+           (r'Y:\new.mp3',20), (r'Y:\extra.zip',4), (r'Y:\unknown.zip',1)])
+    before_xml, before_json, before_visibility = xml.read_bytes(),corrections.CORRECTIONS_FILE.read_bytes(),visibility.read_bytes()
+    before_metadata = session.get(Song,1).model_dump()
+    result = executor.execute_virtualdj_sync(session)
+    assert result == {'updated_versions':1,'affected_songs':2,'total_play_increase':5,
+                      'created_songs':1,'imported_versions':3,'added_plays':30}
+    versions = session.exec(select(SongVersion)).all()
+    assert len(versions) == 13
+    imported = {v.filepath:v for v in versions if v.id>10}
+    assert imported[r'Y:\stored artist - title.mp3'].song_id == 1
+    assert imported[r'Y:\new.mp3'].song_id == imported[r'Y:\extra.zip'].song_id
+    assert imported[r'Y:\new.mp3'].play_count == 20
+    new_song = session.get(Song,imported[r'Y:\new.mp3'].song_id)
+    assert (new_song.artist,new_song.title,new_song.play_count) == ('New Artist','New Title',24)
+    assert session.get(Song,1).play_count == 162
+    after_metadata = session.get(Song,1).model_dump()
+    assert {k:v for k,v in before_metadata.items() if k!='play_count'} == {k:v for k,v in after_metadata.items() if k!='play_count'}
+    assert not any(v.filepath==r'Y:\unknown.zip' for v in versions)
+    before = snapshot(session)
+    assert executor.execute_virtualdj_sync(session) == {
+        'updated_versions':0,'affected_songs':0,'total_play_increase':0,
+        'created_songs':0,'imported_versions':0,'added_plays':0}
+    assert snapshot(session) == before
+    assert xml.read_bytes()==before_xml and corrections.CORRECTIONS_FILE.read_bytes()==before_json
+    assert visibility.read_bytes()==before_visibility
+
+
+def test_import_duplicate_path_of_other_source_is_skipped(sync):
+    session,_,write,_ = sync
+    corrections.save_correction('y:/OTHER.mp3','New Artist','New Title')
+    write([('y:/OTHER.mp3',200)])
+    before = snapshot(session)
+    result = executor.execute_virtualdj_sync(session)
+    assert result['imported_versions']==result['created_songs']==result['added_plays']==0
+    assert snapshot(session) == before
+
+
+@pytest.mark.parametrize('change',['source_count','correction','new_version','ambiguous_source'])
+def test_stale_imports_rejected_before_writing(sync,change):
+    session,_,write,_ = sync
+    corrections.save_correction(r'Y:\new.mp3','New Artist','New Title')
+    plan = plan_virtualdj_sync(session)
+    if change == 'source_count':
+        write([(r'Y:\new.mp3',21)])
+    elif change == 'correction':
+        corrections.save_correction(r'Y:\new.mp3','Changed Artist','Changed Title')
+    elif change == 'ambiguous_source':
+        write([(r'Y:\new.mp3',20),('y:/NEW.mp3',20)])
+    else:
+        session.add(SongVersion(song_id=1,filepath='y:/NEW.mp3',filename='new',play_count=20,source='virtualdj'))
+        session.commit()
+    before = snapshot(session)
+    with pytest.raises(executor.StaleSyncPlanError):
+        executor.execute_virtualdj_sync(session,plan)
+    assert snapshot(session) == before
+
+
+@pytest.mark.parametrize('failure',['import','commit'])
+def test_import_failure_rolls_back_new_songs_versions_and_count_updates(sync,monkeypatch,failure):
+    session,_,_,_ = sync
+    corrections.save_correction(r'Y:\new.mp3','New Artist','New Title')
+    before = snapshot(session)
+    real_import = executor.import_song
+    def fail_after_import(*args,**kwargs):
+        version = real_import(*args,**kwargs)
+        session.flush()
+        raise RuntimeError('Import failed after inserting version')
+    if failure=='import':
+        monkeypatch.setattr(executor,'import_song',fail_after_import)
+    else:
+        monkeypatch.setattr(session,'commit',Mock(side_effect=RuntimeError('Commit failed')))
+    with pytest.raises(RuntimeError):
+        executor.execute_virtualdj_sync(session)
+    assert snapshot(session) == before
+
+
+def test_ambiguous_logical_song_match_is_rejected(sync):
+    session,_,_,_ = sync
+    corrections.save_correction(r'Y:\new.mp3','New Artist','New Title')
+    for _ in range(2):
+        session.add(Song(artist='New Artist',title='New Title'))
+    session.commit()
+    before = snapshot(session)
+    with pytest.raises(executor.StaleSyncPlanError,match='multiple existing logical Songs'):
         executor.execute_virtualdj_sync(session)
     assert snapshot(session) == before
