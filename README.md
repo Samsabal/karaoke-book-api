@@ -231,6 +231,88 @@ Before deployment:
    access restrictions as the service account. If checks fail, keep clients stopped,
    fix permissions or restore the verified set; never reset configuration to proceed.
 
+## Private remote dashboard with Tailscale
+
+These are manual instructions only. Keep the application on `127.0.0.1:8000`
+using `scripts/start.ps1`; do not bind Uvicorn to a LAN/Tailscale IP or `0.0.0.0`.
+Tailscale Serve provides the private HTTPS reverse proxy instead of an internet
+facing proxy. Do not configure Tailscale Funnel, router port forwarding, or public
+inbound rules for ports 80, 443 or 8000 for this setup.
+
+**Install and authorize devices:** On the karaoke PC, download the official
+[Windows installer](https://tailscale.com/docs/install/windows), run it, and sign
+in through the Tailscale tray icon. Install Tailscale on each authorized remote
+computer and sign in with an approved identity in the same tailnet. Approve devices
+if your tailnet requires it; protect identities with MFA and revoke lost devices.
+Use separate user identities rather than sharing a Tailscale account.
+
+**Restrict access before enabling Serve:** A tailnet administrator should review
+[access-control grants](https://tailscale.com/docs/features/access-control/grants)
+and allow only the intended operators/devices to reach this karaoke node on TCP
+443. Review existing broad grants/legacy ACLs: adding a narrow rule does not remove
+broader permission. The initial allow-all policy can expose Serve to every tailnet
+device. Serve permissions apply to the whole proxied application, not individual
+dashboard URLs. See the [policy examples](https://tailscale.com/docs/reference/examples/grants).
+
+**Enable private HTTPS:** Enable MagicDNS and HTTPS certificates in the tailnet DNS
+settings, with administrator approval. Follow the CLI's consent link if prompted;
+review it and leave public/Funnel sharing disabled. Certificate machine/domain
+names enter public certificate-transparency logs; choose a non-sensitive machine
+name. See [HTTPS setup](https://tailscale.com/docs/how-to/set-up-https-certificates).
+Start the application normally, then in a separate **Administrator PowerShell** on
+the karaoke PC run:
+
+```powershell
+tailscale status
+tailscale serve status
+tailscale serve --bg --https=443 http://127.0.0.1:8000
+tailscale serve status
+```
+
+Inspect existing Serve configuration before changing it; do not overwrite another
+service using HTTPS port 443. Use the exact `https://<machine>.<tailnet>.ts.net` URL
+printed by Serve, without `:8000`. Substitute the local target port if you started
+the app with a different `-Port`. Serve terminates TLS and proxies to loopback;
+`--bg` persists its configuration across restarts but does not start Uvicorn.
+The status must indicate tailnet-only access. See the
+[Serve guide](https://tailscale.com/docs/features/tailscale-serve) and
+[Windows command examples](https://tailscale.com/docs/reference/examples/serve).
+
+**Administrator authentication stays enabled:** Remote operators still enter the
+application's configured `ADMIN_USERNAME` and `ADMIN_PASSWORD` at the browser's
+HTTP Basic prompt. Tailscale identity does not replace these credentials or grant
+application administrator rights. Do not put credentials in URLs or share browser
+sessions. `/health` and `/api/catalog/songs` retain their existing unauthenticated
+application behavior, but the Serve URL is reachable only by permitted tailnet
+clients. All other routes, including readiness and documentation, require Basic
+authentication. No application changes are required.
+
+**Verify from a remote computer:** Connect Tailscale and use a separate internet
+connection (for example a hotspot), then open the printed HTTPS URL. Confirm a
+valid certificate, a Basic challenge in a fresh/private browser session, and
+successful authenticated `/api/readiness`. Opening `/health` should return only
+the minimal health response. Without valid app credentials, admin URLs must fail;
+from a tailnet device denied by policy, HTTPS access must fail. With Tailscale
+disconnected and no alternate tailnet route, the private URL must be unreachable.
+These checks are read-only; do not apply synchronization or corrections. If access
+fails, check both clients' `tailscale status`, Serve status, DNS, access policy and
+local app health. Never bypass certificate warnings or broaden access to diagnose.
+
+**Disable remote access:** On the karaoke PC, in Administrator PowerShell:
+
+```powershell
+tailscale serve --bg --https=443 http://127.0.0.1:8000 off
+tailscale serve status
+```
+
+Use the same target if you chose another local port. Confirm this route is absent
+and remote HTTPS access fails while local loopback access still works. Closing
+the setup terminal does not disable background Serve. For a particular operator,
+remove their policy permission/device access instead, reviewing other grants that
+could still permit access. Disconnecting Tailscale stops connectivity temporarily;
+the persistent Serve configuration can resume on reconnection unless disabled.
+See the [Serve CLI reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
+
 ## Minimal requirements
 - Python 3.11+
 - See `requirements.txt` for packages to install (FastAPI, Uvicorn, SQLModel, etc.)
