@@ -20,6 +20,30 @@ Minimal FastAPI service to import a VirtualDJ catalog, normalize metadata for a 
     - API root: http://127.0.0.1:8000/
     - Interactive docs: http://127.0.0.1:8000/docs
 
+## Windows setup script
+
+After installing Git for Windows and Python 3.11+ (with the launcher or Python
+on PATH), run from any working directory:
+
+```powershell
+powershell.exe -NoProfile -File 'C:\path\to\Salon Tropica\scripts\setup.ps1'
+```
+
+The script finds the project from its own location, creates `.venv` only when
+missing, validates its interpreter, and runs `pip install -r requirements.txt`.
+Internet access or a configured package mirror is needed for missing dependencies.
+Repeated runs reuse the environment; broken environments are reported for manual
+repair, never deleted. Failures exit nonzero. If local execution policy blocks
+the script, follow your machine's approved script policy; no policy is changed
+by setup.
+
+Setup reports presence of the configured `KARAOKE_DB_PATH` (default project-root
+`karaoke.db`) and project-root JSON files, without reading or changing their
+contents. It never initializes configuration, imports data, restores backups,
+starts a server or changes the firewall. Follow the displayed verified-backup
+restoration instructions for migration, then the production configuration and
+readiness steps below. Do not initialize empty settings over a migrated catalog.
+
 ## Administrative access
 
 Set both environment variables before starting the server. There are no default
