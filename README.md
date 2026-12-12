@@ -81,6 +81,49 @@ rules and performs no import, synchronization, initialization or backup restorat
 The application still needs the HTTPS/reverse-proxy protections below for external
 access. Verify authenticated `/api/readiness` after startup.
 
+## Windows update script
+
+Stop Uvicorn and all importer, synchronization, metadata/settings and database
+clients first. Keep them stopped until the update and manual readiness checks
+finish. Commit or resolve tracked changes yourself; the updater never stashes,
+resets, cleans or discards changes. Use the existing working `.venv` and a branch
+with a configured GitHub tracking upstream.
+
+```powershell
+powershell.exe -NoProfile -File 'C:\path\to\Salon Tropica\scripts\update.ps1' -ApplicationStopped
+# Or explicitly confirm without the interactive UPDATE prompt:
+powershell.exe -NoProfile -File 'C:\path\to\Salon Tropica\scripts\update.ps1' -ApplicationStopped -ConfirmUpdate UPDATE
+```
+
+The script resolves its project root independently of the working directory.
+`-ApplicationStopped` is your explicit assurance that every client is stopped;
+it also refuses detected project Python processes and process-inventory errors.
+Process detection cannot identify every client (for example global Python launched
+without the project path), or prevent someone starting a new process. Do not start
+clients while updating. No processes are stopped automatically.
+
+Before fetching, it creates and verifies a timestamped backup using the existing
+CLI and prints its location and the previous commit ID. It fetches the configured
+upstream, checks ancestry and incoming paths, then uses `git pull --ff-only .
+<inspected-commit>` against the locally fetched commit. Pinning the inspected
+commit avoids a second network fetch racing the checks. Incoming changes to data,
+known configuration/XML paths, or existing untracked/ignored files are rejected.
+Custom database/source environment settings are retained. The updated commit ID
+is printed before installing the updated `requirements.txt` with the existing
+virtual environment. No data migration, configuration initialization, server
+restart, scheduling or firewall change is performed.
+
+Any failure stops further update steps. The backup may be incomplete if backup
+creation itself fails; only use a verified set for recovery. A Git fast-forward
+or part of dependency installation may already have succeeded before a later
+failure, so do not simply restart or blindly retry. Keep clients stopped, inspect
+`git status`, and retain the displayed commit IDs and backup. If needed, recover
+the previous code in a separate checkout and reinstall compatible dependencies.
+For data recovery follow the offline backup/restore procedure below, with the
+intended `KARAOKE_DB_PATH` and project-root JSON destination. Preserve the restore
+safety backup. There is no automatic Git/data/dependency rollback. After success,
+start manually and verify authenticated readiness and catalog visibility.
+
 ## Administrative access
 
 Set both environment variables before starting the server. There are no default
