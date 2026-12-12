@@ -44,6 +44,43 @@ starts a server or changes the firewall. Follow the displayed verified-backup
 restoration instructions for migration, then the production configuration and
 readiness steps below. Do not initialize empty settings over a migrated catalog.
 
+## Windows startup script
+
+After setup and verified data restoration, run from any working directory:
+
+```powershell
+$env:KARAOKE_DB_PATH = 'C:\SalonTropicaData\karaoke.db' # optional override
+$env:VIRTUALDJ_XML_PATH = 'C:\VirtualDJExport\database.xml' # actual source path
+powershell.exe -NoProfile -File 'C:\path\to\Salon Tropica\scripts\start.ps1'
+# Optional alternative port:
+powershell.exe -NoProfile -File 'C:\path\to\Salon Tropica\scripts\start.ps1' -Port 8123
+```
+
+The launcher uses the existing `.venv`, resolves paths relative to the project,
+and always enforces production mode for this run. Defaults are localhost
+`127.0.0.1`, port 8000, one worker and no reload; ports must be 1–65535.
+It checks the database and required JSON through the existing read-only readiness
+service, refusing missing/invalid settings without creating replacements. XML
+availability errors are shown but do not prevent serving an existing catalog.
+The interpreter/dependencies must already work; run setup or repair the environment
+manually if startup fails.
+
+Existing `ADMIN_USERNAME`/`ADMIN_PASSWORD` process environment values are reused.
+Missing values are prompted interactively; the password prompt uses SecureString
+and is never echoed, written to disk or placed in server arguments. The server
+requires the password in its process environment/memory while running. The launcher
+restores previous environment values and the working directory on exit, including
+failure/interruption. For unattended invocation, supply credentials securely in
+the process environment beforehand; do not put passwords in command lines or files.
+
+Keep the console open and press Ctrl+C for Uvicorn's normal graceful shutdown.
+Startup/server failures return a nonzero exit code; normal shutdown and Ctrl+C
+return zero. Check diagnostics for an occupied port, unavailable data or missing
+dependencies. This script installs no Windows service/task, changes no firewall
+rules and performs no import, synchronization, initialization or backup restoration.
+The application still needs the HTTPS/reverse-proxy protections below for external
+access. Verify authenticated `/api/readiness` after startup.
+
 ## Administrative access
 
 Set both environment variables before starting the server. There are no default
