@@ -9,6 +9,11 @@ from starlette.responses import JSONResponse
 PUBLIC_ROUTES = frozenset({("GET", "/api/catalog/songs"), ("GET", "/health")})
 
 
+def admin_credentials_configured():
+    username = os.environ.get("ADMIN_USERNAME")
+    return bool(username and ":" not in username and os.environ.get("ADMIN_PASSWORD"))
+
+
 class AdminAuthenticationMiddleware:
     def __init__(self, app):
         self.app = app
@@ -21,7 +26,7 @@ class AdminAuthenticationMiddleware:
 
         username = os.environ.get("ADMIN_USERNAME")
         password = os.environ.get("ADMIN_PASSWORD")
-        configured = bool(username and password and ":" not in username)
+        configured = admin_credentials_configured()
         authorized = False
         if configured:
             headers = [value for key, value in scope.get("headers", []) if key.lower() == b"authorization"]

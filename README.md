@@ -48,6 +48,85 @@ Keep Uvicorn bound to loopback/private access behind that proxy, restrict direct
 network access, forward the Authorization header, and do not use `--reload` in
 production. Plain HTTP is for local loopback development only.
 
+## Production on Windows
+
+Run from the project root using the existing virtual environment, without
+`--reload`. Configure the Windows service/task account's environment before
+starting Python (PowerShell variables below last only for that session):
+
+```powershell
+$env:KARAOKE_ENV = 'production'
+$adminCredential = Get-Credential -Message 'Production admin credentials'
+$env:ADMIN_USERNAME = $adminCredential.UserName
+$env:ADMIN_PASSWORD = $adminCredential.GetNetworkCredential().Password
+$env:KARAOKE_DB_PATH = 'C:\SalonTropicaData\karaoke.db'
+$env:VIRTUALDJ_XML_PATH = 'C:\VirtualDJExport\database.xml'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1
+```
+
+`KARAOKE_ENV=production` and both admin credentials are required for production.
+`KARAOKE_DB_PATH` and `VIRTUALDJ_XML_PATH` are optional overrides, defaulting to
+project-root `karaoke.db` and `database.xml`; relative paths use that root. JSON
+settings remain at the project root. Restart after changing environment variables.
+There is no automatic `.env` loading. The default development mode retains schema
+initialization; production startup never creates or repairs the database.
+
+For a new installation, first run `python -m app.configuration init --confirm
+INITIALIZE`, then provision the database explicitly with the existing importer
+(`python import_virtualdj.py --played-only`) against the intended source. Review
+folder exclusions and version overrides before exposing the catalog. For an
+existing installation restore missing configuration from a verified backup;
+initialization is not a recovery shortcut.
+
+Production lifespan checks reject missing/invalid credentials, missing/unreadable
+or incompatible/corrupt SQLite, and missing/invalid/unreadable JSON settings.
+XML is deliberately not a startup dependency: a previously imported public catalog
+can remain available during an XML outage. Importing the application performs no
+database initialization; start it with Uvicorn lifespan enabled (the default).
+
+Authenticated `GET /api/readiness` reports database, credentials, both JSON files
+and stable XML availability. It returns 503 for required-component failure; XML
+failure alone returns 200 with `status: degraded`, `synchronization_ready: false`
+and the stored public catalog still available. Checks are read-only and do not
+prove filesystem write permission or guarantee a subsequent operation succeeds.
+Readiness is not a public endpoint; send Basic credentials over HTTPS and do not
+publish its diagnostic output. Public `GET /health` is liveness only and contains
+no dependency details. No probes schedule or execute synchronization.
+
+Keep Uvicorn on loopback; do not bind to `0.0.0.0`. Put a maintained reverse proxy
+on the same Windows host in front of it, terminate HTTPS with a valid certificate,
+redirect external HTTP to HTTPS, and forward the Authorization header. Trust
+forwarded headers only from the actual proxy address; adjust the example only
+when the proxy's topology requires it. Restrict administrative URLs at the proxy
+to trusted operators/networks where possible. Windows Firewall should allow only
+the required proxy HTTPS port externally and block direct access to port 8000.
+Do not expose project directories or database/JSON/backup/XML files as static
+content. Apply proxy timeouts suitable for manual XML preview and synchronization.
+
+Use a dedicated non-administrator Windows account. Grant it read access to code
+and XML, and modify/create/delete access to the SQLite parent directory (journals
+and sidecars), JSON parent directory (atomic replacements), writer lock and backup
+destination. Deny unrelated users access to credentials, data, settings and
+backups. Since JSON and the lock live at the project root, grant the needed file
+creation rights there while protecting source files with narrower ACLs. Use local
+storage supporting SQLite locking, OS file locks and atomic replacement; ensure
+free disk space. Verify permissions as the service account, not an administrator.
+
+Before deployment:
+
+1. Stop administrative writers and external import/database tools. Create a backup
+   with `python -m app.backup backup --directory <protected-backup-directory>` and
+   verify the reported set with `python -m app.backup verify <backup-set>`.
+2. Check the manifest includes all three data/configuration files as present and
+   valid; retain a protected off-machine copy. Record source path and service
+   environment separately, without placing passwords in logs or Git.
+3. Rehearse restoration in an isolated copy of the project with a temporary
+   `KARAOKE_DB_PATH`; JSON targets are project-root files, so do not rehearse in the
+   live checkout. Follow the offline restore procedure below and retain safety sets.
+4. Verify startup, authenticated readiness, public catalog visibility and HTTPS
+   access restrictions as the service account. If checks fail, keep clients stopped,
+   fix permissions or restore the verified set; never reset configuration to proceed.
+
 ## Minimal requirements
 - Python 3.11+
 - See `requirements.txt` for packages to install (FastAPI, Uvicorn, SQLModel, etc.)
