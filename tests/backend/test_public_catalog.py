@@ -99,8 +99,11 @@ def test_missing_settings_and_pagination_bounds(public_api):
     request,target=public_api
     target.unlink()
     status,data=request('?limit=0&offset=-1')
-    assert status==200 and data['limit']==1 and data['offset']==0 and data['total']==6
+    assert status==500 and 'songs' not in data
     assert not target.exists()
+    target.write_text('{}')
+    status,data=request('?limit=0&offset=-1')
+    assert status==200 and data['limit']==1 and data['offset']==0 and data['total']==6
     assert request('?limit=999')[1]['limit']==500
 
 

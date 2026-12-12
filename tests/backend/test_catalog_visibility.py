@@ -11,6 +11,7 @@ from app.api import catalog
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     target = tmp_path / 'catalog_visibility.json'
+    target.write_text('{}')
     monkeypatch.setattr(catalog, 'VISIBILITY_FILE', target)
     app = FastAPI()
     app.include_router(catalog.router, prefix='/api')
@@ -35,8 +36,12 @@ def api(tmp_path, monkeypatch):
 
 def test_missing_and_round_trip_replacement(api):
     request, target = api
-    assert request() == (200, {'excluded_folders':[]})
+    target.unlink()
+    assert request()[0] == 500
+    assert request('PUT', {'excluded_folders':[]})[0] == 500
     assert not target.exists()
+    target.write_text('{}')  # Explicit empty configuration.
+    assert request() == (200, {'excluded_folders':[]})
     payload = {'excluded_folders':[' y:/English//Disc/ ', r'Y:\Klanten\Nieuw', r'\\server\share\Dutch']}
     status, saved = request('PUT', payload)
     assert status == 200
@@ -77,6 +82,8 @@ def test_atomic_failures_preserve_previous_file(api, monkeypatch, failure, exist
     before = '{"excluded_folders": ["Y:\\\\Old"], "other": 7}\n'
     if existing:
         target.write_text(before)
+    else:
+        target.unlink()
     owner = catalog.json if failure == 'dump' else catalog.os
     monkeypatch.setattr(owner, failure, Mock(side_effect=OSError('Disk failure')))
     assert request('PUT', {'excluded_folders':[r'Y:\New']})[0] == 500

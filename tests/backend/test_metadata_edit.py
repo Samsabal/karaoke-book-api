@@ -15,6 +15,7 @@ from app.services import corrections
 @pytest.fixture
 def edit(tmp_path, monkeypatch):
     target = tmp_path / "corrections.json"
+    target.write_text('{}')
     monkeypatch.setattr(corrections, "CORRECTIONS_FILE", target)
     engine = create_engine("sqlite://")
     SQLModel.metadata.create_all(engine)

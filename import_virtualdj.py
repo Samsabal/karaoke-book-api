@@ -8,6 +8,8 @@ from app.services.importer import (
     read_virtualdj_database,
 )
 from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
+from app.services.corrections import load_corrections
+from app.services.configuration import ConfigurationError
 
 
 def main() -> None:
@@ -34,7 +36,8 @@ def main() -> None:
     print(f"Reading {source}...")
     try:
         songs = read_virtualdj_database(source)
-    except VirtualDJSourceError as error:
+        load_corrections()  # Fail before initializing or writing SQLite.
+    except (VirtualDJSourceError, ConfigurationError) as error:
         parser.exit(1, f"Error: {error}\n")
 
     if args.limit is not None:

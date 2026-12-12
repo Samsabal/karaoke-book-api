@@ -13,6 +13,7 @@ Minimal FastAPI service to import a VirtualDJ catalog, normalize metadata for a 
     .venv\Scripts\Activate.ps1
 2. Install dependencies:
     pip install -r .\requirements.txt
+   For a new installation, initialize configuration as described below before importing or serving songs.
 3. Configure `ADMIN_USERNAME` and `ADMIN_PASSWORD` as described below, then run:
     uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 4. Open:
@@ -60,6 +61,38 @@ read/modify/replace. Nested correction saves reuse the gate. All worker processe
 must share this lock file on a filesystem supporting OS file locks; do not delete
 or replace it while workers are running. Exceptions release the lock, and the OS
 releases it when a worker exits. SQLite/JSON crash recovery limitations remain.
+
+## Configuration initialization and recovery
+
+For a **new installation only**, explicitly create empty settings before import
+or startup:
+
+```powershell
+python -m app.configuration init --confirm INITIALIZE
+```
+
+This creates missing `manual_corrections.json` and `catalog_visibility.json`
+under the shared writer lock, using atomic, non-overwriting publication. Existing
+valid files (including unrelated visibility fields) are preserved byte for byte;
+existing invalid/unreadable files cause an error rather than a reset. Initialization
+does not touch SQLite or XML. It requires a filesystem supporting hard links.
+
+An existing empty JSON object is an intentional empty configuration (legacy
+compatible); the initializer writes explicit empty folder/override collections.
+Missing, unreadable or malformed visibility settings disable the public catalog;
+settings APIs refuse to recreate them. Imports, synchronization and correction
+writes require a valid corrections file, even when it contains no corrections.
+Keep both JSON files protected and included in verified backups.
+
+If configuration disappears on an existing installation, **do not initialize it
+to bypass the error**: that would deliberately discard exclusions or correction
+history. Stop all clients, fix access permissions if appropriate, then use the
+verified offline backup/restore commands below to recover a set containing the
+required files. Backups still preserve missing-file states for compatibility;
+restoring such a set leaves dependent operations unavailable until configuration
+is recovered. Verify restored settings before restarting public access. Normal
+initialization failures remove newly published files; after a process interruption,
+inspect both files before retrying.
 
 ## VirtualDJ XML snapshots
 

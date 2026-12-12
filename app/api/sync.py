@@ -14,6 +14,7 @@ from app.db import get_session
 from app.models.song import Song
 from app.models.song_version import SongVersion
 from app.services import corrections
+from app.services.configuration import ConfigurationError
 from app.services.sync_planner import plan_virtualdj_sync
 from app.services.virtualdj_source import read_xml_snapshot, VirtualDJSourceError
 from app.services.sync_executor import execute_virtualdj_sync, StaleSyncPlanError
@@ -127,6 +128,8 @@ def execute_sync(request: SyncExecutionRequest, session: Session = Depends(get_s
         if "locked" in str(error).lower() or "busy" in str(error).lower():
             raise HTTPException(status_code=409, detail="Database is busy; request a fresh preview and retry") from error
         raise HTTPException(status_code=500, detail="Synchronization failed; changes rolled back") from error
+    except ConfigurationError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
     except Exception as error:
         raise HTTPException(status_code=500, detail="Synchronization failed; changes rolled back") from error
     finally:

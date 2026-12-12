@@ -19,6 +19,7 @@ from app.services.sync_planner import plan_virtualdj_sync
 def scenario(tmp_path, monkeypatch):
     xml = tmp_path / 'database.xml'
     backup = tmp_path / 'manual_corrections.json'
+    backup.write_text('{}')
     visibility = tmp_path / 'catalog_visibility.json'
     monkeypatch.setenv('VIRTUALDJ_XML_PATH', str(xml))
     monkeypatch.setattr(corrections, 'CORRECTIONS_FILE', backup)

@@ -14,6 +14,7 @@ from app.models.song_version import SongVersion
 from app.services.importer import read_virtualdj_database
 from app.services.validator import validate_song_metadata
 from app.services.corrections import load_corrections, save_correction
+from app.services.configuration import ConfigurationError
 from app.services import corrections as correction_storage
 from app.services.catalog_visibility import CatalogVisibilityEvaluator
 from app.services.virtualdj_source import get_virtualdj_xml_path, VirtualDJSourceError
@@ -203,7 +204,7 @@ def _get_unresolved_songs(session: Session, hide_excluded: bool = False) -> list
             evaluator = CatalogVisibilityEvaluator()
             unresolved = [song for song in unresolved if evaluator.is_version_visible(song["filepath"])]
         except (OSError, ValueError) as error:
-            raise HTTPException(status_code=500, detail="Catalog visibility could not be evaluated") from error
+            raise HTTPException(status_code=500, detail=str(error) if isinstance(error, ConfigurationError) else "Catalog visibility could not be evaluated") from error
 
     unresolved.sort(
         key=lambda song: song["play_count"],
@@ -356,7 +357,7 @@ def resolve_songs(
             raise HTTPException(status_code=500, detail="; ".join(recovery_errors)) from error
         if isinstance(error, HTTPException):
             raise
-        raise HTTPException(status_code=500, detail="Bulk correction failed; changes rolled back") from error
+        raise HTTPException(status_code=500, detail=str(error) if isinstance(error, ConfigurationError) else "Bulk correction failed; changes rolled back") from error
     finally:
         if workspace is not None and not keep_backup:
             shutil.rmtree(workspace, ignore_errors=True)
@@ -467,7 +468,7 @@ def edit_song_metadata(
             raise HTTPException(status_code=500, detail="; ".join(recovery_errors)) from error
         if isinstance(error, HTTPException):
             raise
-        raise HTTPException(status_code=500, detail="Metadata edit failed; changes rolled back") from error
+        raise HTTPException(status_code=500, detail=str(error) if isinstance(error, ConfigurationError) else "Metadata edit failed; changes rolled back") from error
     finally:
         if workspace is not None and not keep_backup:
             shutil.rmtree(workspace, ignore_errors=True)
@@ -560,8 +561,6 @@ def _resolve_song(
             detail="This file already has resolvable metadata",
         )
 
-    song, version = _apply_song_resolution(original, artist, title, session, recalculate_total=True)
-
     # Check whether the correction is already backed up.
     # This also validates that the JSON file is readable.
     try:
@@ -570,7 +569,7 @@ def _resolve_song(
         session.rollback()
         raise HTTPException(
             status_code=500,
-            detail="Could not read manual corrections backup",
+            detail=str(error),
         ) from error
 
     if filepath in existing_corrections:
@@ -580,6 +579,8 @@ def _resolve_song(
             detail="This file already has a saved manual correction",
         )
 
+    song, version = _apply_song_resolution(original, artist, title, session, recalculate_total=True)
+
     # Save the correction to JSON before committing SQLite.
     try:
         save_correction(filepath, artist, title)
@@ -587,7 +588,7 @@ def _resolve_song(
         session.rollback()
         raise HTTPException(
             status_code=500,
-            detail="Could not save manual correction backup",
+            detail=str(error) if isinstance(error, ConfigurationError) else "Could not save manual correction backup",
         ) from error
 
     try:

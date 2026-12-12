@@ -11,8 +11,12 @@ URL = '/api/catalog/visibility/versions'
 
 def test_missing_round_trip_and_case_insensitive_updates(api):
     request, target = api
-    assert request(path=URL) == (200, {'version_overrides': {}})
+    target.unlink()
+    assert request(path=URL)[0] == 500
+    assert request('PUT', {'version_overrides': {}}, URL)[0] == 500
     assert not target.exists()
+    target.write_text('{}')
+    assert request(path=URL) == (200, {'version_overrides': {}})
     payload = {'version_overrides': {' y:/English//Track.MPG ': 'include', r'Y:\Dutch\Other.zip': 'exclude'}}
     expected = {'version_overrides': {r'y:\English\Track.MPG': 'include', r'Y:\Dutch\Other.zip': 'exclude'}}
     assert request('PUT', payload, URL) == (200, expected)
@@ -70,6 +74,8 @@ def test_failed_writes_preserve_previous_settings(api, monkeypatch, failure, exi
     before = json.dumps({'excluded_folders':[r'Y:\Dutch'], 'version_overrides':{r'Y:\a.mp3':'include'}, 'custom':7})
     if existing:
         target.write_text(before)
+    else:
+        target.unlink()
     owner = catalog.json if failure == 'dump' else catalog.os
     monkeypatch.setattr(owner, failure, Mock(side_effect=OSError('Disk failure')))
     assert request('PUT', {'version_overrides':{r'Y:\a.mp3':'inherit', r'Y:\b.mp3':'exclude'}}, URL)[0] == 500

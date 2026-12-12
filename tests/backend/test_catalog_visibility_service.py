@@ -11,16 +11,22 @@ from app.services.catalog_visibility import CatalogVisibilityEvaluator
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     path = tmp_path / 'catalog_visibility.json'
+    path.write_text('{}')
     monkeypatch.setattr(catalog, 'VISIBILITY_FILE', path)
     return path
 
 
 def test_default_visibility_and_missing_config_stays_missing(settings):
+    settings.unlink()
+    with pytest.raises(ValueError, match='Restore a verified backup'):
+        CatalogVisibilityEvaluator()
+    assert not settings.exists()
+    settings.write_text('{}')
     evaluator = CatalogVisibilityEvaluator()
     assert evaluator.is_version_visible(r'Y:\English\a.mp3')
     assert evaluator.is_song_visible([r'Y:\English\a.mp3'])
     assert not evaluator.is_song_visible([])
-    assert not settings.exists()
+    assert settings.read_text() == '{}'
 
 
 @pytest.mark.parametrize('path,visible', [

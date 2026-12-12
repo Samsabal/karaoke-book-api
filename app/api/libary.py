@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import SQLModel, Session, select
 
 from app.db import get_session
+from app.services.configuration import ConfigurationError
 from app.models.song import Song
 from app.models.song_version import SongVersion
 from app.services.catalog_visibility import CatalogVisibilityEvaluator
@@ -67,7 +68,7 @@ def get_songs(
             }
             songs = [song for song in songs if song.id in visible_ids]
         except (OSError, ValueError) as error:
-            raise HTTPException(status_code=500, detail="Catalog visibility could not be evaluated") from error
+            raise HTTPException(status_code=500, detail=str(error) if isinstance(error, ConfigurationError) else "Catalog visibility could not be evaluated") from error
     page = songs[offset:offset + limit]
     if include_total:
         return LibrarySongsPage(songs=page, total=len(songs), limit=limit, offset=offset)

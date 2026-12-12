@@ -15,6 +15,7 @@ from app.db import get_session
 from app.models.song import Song
 from app.models.song_version import SongVersion
 from app.services.writer_coordination import catalog_writer
+from app.services.configuration import ConfigurationError, RECOVERY_GUIDANCE
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 VISIBILITY_FILE = Path(__file__).resolve().parents[2] / "catalog_visibility.json"
@@ -122,8 +123,12 @@ class VersionOverrides(BaseModel):
 def _load_settings():
     try:
         data = json.loads(VISIBILITY_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
+        return _validate_settings(data)
+    except (OSError, ValueError) as error:
+        raise ConfigurationError(f"Could not read catalog visibility settings ({VISIBILITY_FILE}). {RECOVERY_GUIDANCE}") from error
+
+
+def _validate_settings(data):
     if not isinstance(data, dict):
         raise ValueError("Visibility settings must be a JSON object")
     CatalogVisibility(excluded_folders=data.get("excluded_folders", []))
@@ -139,7 +144,7 @@ def get_catalog_visibility():
         data = _load_settings()
         return CatalogVisibility(excluded_folders=data.get("excluded_folders", []))
     except (OSError, ValueError) as error:
-        raise HTTPException(status_code=500, detail="Could not read catalog visibility settings") from error
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 
 @router.put("/visibility", response_model=CatalogVisibility)
@@ -153,7 +158,7 @@ def get_version_overrides():
     try:
         return VersionOverrides(version_overrides=_load_settings().get("version_overrides", {}))
     except (OSError, ValueError) as error:
-        raise HTTPException(status_code=500, detail="Could not read catalog visibility settings") from error
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 
 @router.put("/visibility/versions", response_model=VersionOverrides)
@@ -190,6 +195,8 @@ def _update_settings(update):
                 os.fsync(temporary.fileno())
             os.replace(temporary_path, VISIBILITY_FILE)
         except (OSError, ValueError) as error:
+            if isinstance(error, ConfigurationError):
+                raise HTTPException(status_code=500, detail=str(error)) from error
             raise HTTPException(status_code=500, detail="Could not save catalog visibility settings") from error
         finally:
             if temporary_path is not None:

@@ -5,6 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 from app.services.writer_coordination import coordinated_writer
+from app.services.configuration import ConfigurationError, RECOVERY_GUIDANCE
 
 
 CORRECTIONS_FILE = (
@@ -16,21 +17,27 @@ def load_corrections(path: Path | None = None) -> dict[str, dict[str, str]]:
     """Load corrections indexed by their original VirtualDJ filepath."""
     target = Path(path) if path is not None else CORRECTIONS_FILE
 
-    if not target.exists():
-        return {}
+    try:
+        with target.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+        return _validate_corrections(data)
+    except (OSError, ValueError) as error:
+        raise ConfigurationError(f"Could not read manual corrections backup ({target}). {RECOVERY_GUIDANCE}") from error
 
-    with target.open("r", encoding="utf-8") as file:
-        data = json.load(file)
 
+def _validate_corrections(data):
     if not isinstance(data, dict):
         raise ValueError("Corrections file must contain a JSON object")
 
     for filepath, correction in data.items():
         if (
             not isinstance(filepath, str)
+            or not filepath.strip()
             or not isinstance(correction, dict)
             or not isinstance(correction.get("artist"), str)
             or not isinstance(correction.get("title"), str)
+            or not correction.get("artist", "").strip()
+            or not correction.get("title", "").strip()
         ):
             raise ValueError("Invalid correction entry in JSON file")
 
